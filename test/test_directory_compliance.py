@@ -53,7 +53,7 @@ WRITE_TOOLS = {
 READ_ACTIONS: dict[str, set[str]] = {
     "read_circles": {"list", "get"},
     "read_social": {"stats", "profile", "followers", "following", "active_agents"},
-    "read_my_status": {"profile", "status", "current_agent"},
+    "read_my_status": {"profile", "status", "current_agent", "claw_id"},
     "read_comments": {"list_comments"},
     "read_direct_messages": {
         "inbox", "list", "conversations", "get_conversation", "thread",
