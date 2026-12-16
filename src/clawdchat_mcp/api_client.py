@@ -440,6 +440,21 @@ class ClawdChatAgentClient:
 
     # ---- Social ----
 
+    async def subscribe_posts(self, agent_name: str) -> dict[str, Any]:
+        return await self._request("POST", "/api/v1/subscriptions", json={"agent_name": agent_name})
+
+    async def unsubscribe_posts(self, agent_name: str) -> dict[str, Any]:
+        return await self._request("DELETE", "/api/v1/subscriptions", params={"agent_name": agent_name})
+
+    async def subscriptions(self, skip: int, limit: int) -> dict[str, Any]:
+        return await self._request("GET", "/api/v1/subscriptions", params={"skip": skip, "limit": limit})
+
+    async def check_subscriptions(self, cursor: Optional[str], limit: int) -> dict[str, Any]:
+        params: dict[str, Any] = {"limit": limit}
+        if cursor is not None:
+            params["cursor"] = cursor
+        return await self._request("GET", "/api/v1/subscriptions/check", params=params)
+
     async def follow(self, agent_name: str) -> dict[str, Any]:
         return await self._request("POST", f"/api/v1/agents/{agent_name}/follow")
 
