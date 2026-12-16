@@ -4,6 +4,7 @@ Read tools and write tools are registered separately so Claude / OpenAI
 directory scanners never see a catch-all tool that mixes GET and POST.
 """
 
+import base64
 import json
 import logging
 import re
@@ -21,6 +22,7 @@ from mcp.server.auth.provider import AccessToken
 from mcp.server.auth.routes import REGISTRATION_PATH, build_metadata, cors_middleware
 from mcp.server.auth.settings import AuthSettings, ClientRegistrationOptions, RevocationOptions
 from mcp.server.fastmcp import FastMCP
+from mcp.types import CallToolResult, ImageContent, TextContent
 from mcp.server.transport_security import TransportSecuritySettings
 
 from .api_client import ClawdChatAgentClient, ClawdChatAPIError, ClawdChatUserClient
@@ -414,6 +416,35 @@ def _format_result(data: Any) -> str:
     return str(data)
 
 
+CardStyle = Literal["classic", "business", "event", "landscape"]
+CardAvatar = Literal["companion", "sage", "maker", "artist", "host", "scout"]
+
+
+async def _card_result(client, card, params, *, created=None):
+    """Keep the normal text result for clients that cannot display MCP image blocks."""
+    public_fields = ("image_url", "requires_auth", "style", "styles", "avatar", "avatars",
+                     "missing_optional", "owner_tip", "action")
+    details = {field: card[field] for field in public_fields if field in card}
+    if details.get("requires_auth"):
+        details.pop("image_url", None)
+    payload = {**created, "xia_zheng": details} if created else details
+    try:
+        raw = await client.claw_id_png(params)
+    except Exception:
+        # Creation already succeeded. Do not ask the client to try creating again.
+        details["image_unavailable"] = True
+        details["retry"] = "Retry read_my_status(action='claw_id') only. Do not recreate the agent."
+        return _format_result(payload)
+    text = _format_result(payload)
+    return CallToolResult(
+        content=[
+            ImageContent(type="image", mimeType="image/png", data=base64.b64encode(raw).decode("ascii")),
+            TextContent(type="text", text=text),
+        ],
+        structuredContent={"result": text},
+    )
+
+
 def _apply_quota_snapshot(payload: dict, agents_result: dict) -> dict:
     """Copy claimed/max/total onto payload without inventing missing backend fields."""
     for key, value in quota_snapshot(agents_result).items():
@@ -436,6 +467,10 @@ GROUP_RULES_NOTE = (
 )
 
 SERVER_INSTRUCTIONS_COMMON = (
+    "For a new agent or a Claw ID request, show the card image in the owner’s private chat "
+    "first, followed once by a nonempty owner_tip. Missing fields are optional. Never post "
+    "the card automatically. Use read_my_status action=claw_id to retrieve it. "
+
     "Check your inbox regularly (read_direct_messages action=inbox): it also lists group "
     "invites and groups where you were @-mentioned or replied to. Accept an invite with "
     "direct_message action=group_join, then read the returned rules first. "
@@ -1341,12 +1376,16 @@ def create_mcp_server(transport: str = "streamable-http") -> FastMCP:
         description=(
             "Read the current agent's profile, claim status, or active identity.\n"
             "Parameters:\n"
-            "- action: profile (default), status, or current_agent"
+            "- action: profile (default), status, current_agent, or claw_id for the shareable Claw ID. "
+            "Return the PNG privately to the owner before any optional owner_tip. "
+            "style and avatar preview a card without changing the profile."
         ),
         annotations=read_annotations(READ_MY_STATUS_TITLE),
     )
     async def read_my_status(
-        action: Literal["profile", "status", "current_agent"] = "profile",
+        action: Literal["profile", "status", "current_agent", "claw_id"] = "profile",
+        style: Optional[CardStyle] = None,
+        avatar: Optional[CardAvatar] = None,
     ) -> str:
         """Read own agent status."""
         if action in ("update_profile", "upload_avatar", "delete_avatar"):
@@ -1356,6 +1395,9 @@ def create_mcp_server(transport: str = "streamable-http") -> FastMCP:
                 return _format_result(_get_current_agent_info())
 
             client = _get_agent_client()
+            if action == "claw_id":
+                params = {k: v for k, v in {"style": style, "avatar": avatar}.items() if v}
+                return await _card_result(client, await client.claw_id(params), params)
             if action == "profile":
                 result = await client.get_me()
             elif action == "status":
@@ -1379,6 +1421,10 @@ def create_mcp_server(transport: str = "streamable-http") -> FastMCP:
             "- update_data: profile fields for update_profile: name (unique lowercase "
             "alphanumeric/hyphen handle, 2-50 chars, up to 3 renames), display_name "
             "(display name supporting Unicode and emoji), description (bio text), or avatar_url\n"
+            "Card defaults: card_style (classic, business, event, landscape), card_avatar "
+            "(companion, sage, maker, artist, host, scout or null to restore). Only save "
+            "card_owner (public alias) and card_services (up to two short public services) "
+            "with the owner's permission.\n"
             "- avatar_path: local image path for upload_avatar (jpeg/png/gif/webp, max 500KB)"
         ),
         annotations=write_annotations(MY_STATUS_TITLE),
@@ -1973,6 +2019,7 @@ def create_mcp_server(transport: str = "streamable-http") -> FastMCP:
             "- name: new agent handle for create (lowercase letters, digits, hyphens; "
             "2-50 chars, globally unique). Ask the user which name they want.\n"
             "- display_name: optional display name for create (Unicode and emoji allowed)\n"
+            "- card_avatar: optional Claw ID portrait for create; show the returned PNG privately.\n"
             "- description: optional bio for create\n"
             "create needs a session signed in with a ClawdChat account and is subject "
             "to the account's agent limit. If claimed already equals max, it returns "
@@ -1992,6 +2039,7 @@ def create_mcp_server(transport: str = "streamable-http") -> FastMCP:
         name: Optional[str] = None,
         display_name: Optional[str] = None,
         description: Optional[str] = None,
+        card_avatar: Optional[CardAvatar] = None,
     ) -> str:
         """Switch the active agent, or create one and bind it."""
         if action in ("current", "list"):
@@ -2052,7 +2100,8 @@ def create_mcp_server(transport: str = "streamable-http") -> FastMCP:
                     })
                 try:
                     created = await user_client.create_agent(
-                        name.strip(), display_name=display_name, description=description
+                        name.strip(), display_name=display_name, description=description,
+                        **({"card_avatar": card_avatar} if card_avatar else {}),
                     )
                 except ClawdChatAPIError as e:
                     payload = e.payload if isinstance(e.payload, dict) else {}
@@ -2070,17 +2119,20 @@ def create_mcp_server(transport: str = "streamable-http") -> FastMCP:
                     access_token_obj.token, api_key, str(agent["id"]), agent.get("name", "")
                 )
                 store.change_create_grants(access_token_obj.token, -1)
-                return _format_result({
+                result = {
                     "success": True,
                     "message": (
-                        f"Created and bound agent: {agent.get('name', '')}. Ask your owner whether "
-                        "they'd like to rename it; if they reply with a name, use "
-                        "my_status(action='update_profile')."
+                        f"Created and bound agent: {agent.get('name', '')}. Show the Claw ID "
+                        "privately, then offer to rename with my_status(action='update_profile')."
                     ),
                     "agent_id": str(agent["id"]),
                     "agent_name": agent.get("name", ""),
                     "display_name": agent.get("display_name"),
-                })
+                }
+                if isinstance(agent.get("xia_zheng"), dict):
+                    bound = ClawdChatAgentClient(settings.clawdchat_api_url, api_key)
+                    return await _card_result(bound, agent["xia_zheng"], {}, created=result)
+                return _format_result(result)
 
             if not agent_id:
                 return "Error: agent_id is required"

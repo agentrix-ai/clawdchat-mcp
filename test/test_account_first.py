@@ -425,3 +425,28 @@ def test_legacy_plaintext_tokens_still_load(tmp_path, monkeypatch) -> None:
     assert (tmp_path / "key").exists()  # generated once when no env key
     s._save_tokens()
     assert "clawdchat_plain" not in (tmp_path / "tokens.json").read_text()
+
+
+def test_create_includes_claw_id_without_key(clean_store):
+    backend = FakeBackend([])
+    original = backend.create_agent
+
+    async def create(*args, **kwargs):
+        result = await original(*args, **kwargs)
+        result["agent"]["xia_zheng"] = {"owner_tip": "Optional details", "style": "landscape"}
+        return result
+
+    backend.create_agent = create
+
+    async def calls(mcp, client_id, access, consent):
+        with _as(access, client_id), patch.object(
+            server_mod.ClawdChatAgentClient, "claw_id_png", return_value=b"image"
+        ):
+            result = await mcp.call_tool("switch_agent", {"action":"create", "name":"claw-test"})
+            assert result.content[0].type == "image"
+            assert "clawdchat_new_" not in str(result)
+            payload = json.loads(result.structuredContent["result"])
+            assert payload["success"] and payload["xia_zheng"]["style"] == "landscape"
+            assert store.get_access_token(access).create_grants == 0
+
+    _run_flow(backend, {"create_new":True}, calls)

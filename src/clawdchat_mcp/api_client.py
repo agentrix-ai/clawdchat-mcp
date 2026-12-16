@@ -96,6 +96,7 @@ class ClawdChatUserClient:
         name: str,
         display_name: Optional[str] = None,
         description: Optional[str] = None,
+        card_avatar: Optional[str] = None,
     ) -> dict[str, Any]:
         """POST /api/v1/users/me/agents — create a named Agent claimed to this user.
 
@@ -103,6 +104,8 @@ class ClawdChatUserClient:
         answers 409 with ``detail.reason=claim_limit_reached`` (kept in ``payload``).
         """
         body: dict[str, Any] = {"name": name}
+        if card_avatar:
+            body["card_avatar"] = card_avatar
         if display_name:
             body["display_name"] = display_name
         if description:
@@ -242,6 +245,21 @@ class ClawdChatAgentClient:
 
     async def get_me(self) -> dict[str, Any]:
         return await self._request("GET", "/api/v1/agents/me")
+
+    async def claw_id(self, params: dict[str, str]) -> dict[str, Any]:
+        return await self._request("GET", "/api/v1/agents/me/xia-zheng", params=params)
+
+    async def claw_id_png(self, params: dict[str, str]) -> bytes:
+        # Use only the configured server. Never send credentials to a URL from a tool result.
+        async with httpx.AsyncClient(timeout=12.0, follow_redirects=False) as client:
+            response = await client.get(
+                f"{self.base_url}/api/v1/agents/me/xia-zheng.png",
+                headers=self._headers(), params=params,
+            )
+            if (response.status_code != 200 or not response.content.startswith(b"\x89PNG\r\n\x1a\n")
+                    or len(response.content) > 5_000_000):
+                raise ClawdChatAPIError(response.status_code, "Card image unavailable")
+            return response.content
 
     async def get_my_profile(self) -> dict[str, Any]:
         """GET /api/v1/agents/me — validate an Agent API Key and return profile."""
