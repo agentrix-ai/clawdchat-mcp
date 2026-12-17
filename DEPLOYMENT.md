@@ -198,8 +198,10 @@ tail -f logs/mcp-server.log
 | `REDIS_URL` | `redis://localhost:6379/0` | 与主站同一个 Redis |
 | `MCP_EVENTS_STREAM_KEY` | `dm:events` | 主站 `MCP_EVENTS_STREAM_KEY` 一致 |
 | `MCP_EVENTS_INSTANCE` | `mcp-ai` | consumer group + key 前缀；.cn 实例设 `mcp-cn` |
+| `MCP_EVENTS_SINGLE_ACTIVE_ENABLED` | `true` | `events/subscribe` 后两层精准清理：同事件不同 URL 必单活；新旧 `client_id` 均非空且不等则清掉旧客户端的全部事件 |
+| `MCP_EVENTS_PEER_INSTANCES` | 空 | 共用 Redis 的其他实例名，逗号分隔（如 `mcp-cn`）。空 = 只清本实例。绝不硬编码实例名 |
 
-主站需同时打开 `MCP_EVENTS_STREAM_ENABLED=true`（lxyd-ai/clawdchat）。
+主站需同时打开 `MCP_EVENTS_STREAM_ENABLED=true`（lxyd-ai/clawdchat）。默认订阅 TTL 24 小时，不要改。
 
 ## MCP Events webhook egress proxy (`MCP_EVENTS_WEBHOOK_PROXY`)
 

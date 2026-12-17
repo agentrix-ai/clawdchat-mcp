@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import base64
 import json
+import logging
 import time
 from types import SimpleNamespace
 
@@ -16,16 +17,28 @@ import httpx
 import pytest
 from cryptography.fernet import Fernet
 
-from clawdchat_mcp.config import settings
+from clawdchat_mcp.api_client import ClawdChatAPIError, ClawdChatAgentClient
+from clawdchat_mcp.config import Settings, parse_instance_names, settings
 from clawdchat_mcp.events import delivery, handlers, registry, safety, signing
 from clawdchat_mcp.events.consumer import ensure_group, process_entry
 from clawdchat_mcp.events.handlers import Principal, RpcError, handle
 from clawdchat_mcp.events.middleware import EventsMiddleware
-from clawdchat_mcp.events.store import SubscriptionStore, subscription_id
+from clawdchat_mcp.events.store import (
+    Subscription,
+    SubscriptionStore,
+    normalize_callback_url,
+    subscription_from_record,
+    subscription_id,
+)
 
 SECRET = "whsec_" + base64.b64encode(b"k" * 32).decode()
 SECRET2 = "whsec_" + base64.b64encode(b"z" * 32).decode()
 URL = "https://receiver.example.com/mcp-events/cb_1"
+URL2 = "https://receiver.example.com/mcp-events/cb_2"
+URL3 = "https://receiver.example.com/mcp-events/cb_3"
+AGENT_KEY = "clawdchat_test_agent_key_not_real"
+OTHER_EVENT = "circle.joined"
+STANDARD_SUBSCRIBE_KEYS = {"id", "refreshBefore", "cursor", "truncated"}
 
 
 class FakeReceiver:
@@ -89,14 +102,77 @@ def tokens():
     )
 
 
-def sub_params(secret=SECRET, args=None, **extra):
+def sub_params(secret=SECRET, args=None, url=URL, name=None, **extra):
     return {
-        "name": registry.DM_EVENT,
+        "name": name or registry.DM_EVENT,
         "arguments": args if args is not None else {},
-        "delivery": {"mode": "webhook", "url": URL, "secret": secret},
+        "delivery": {"mode": "webhook", "url": url, "secret": secret},
         "cursor": None,
         **extra,
     }
+
+
+@pytest.fixture
+def extra_event(monkeypatch):
+    extra = {**registry.DM_EVENT_DEFINITION, "name": OTHER_EVENT}
+    monkeypatch.setitem(registry.EVENTS, OTHER_EVENT, extra)
+
+
+async def seed_sub(
+    store,
+    *,
+    agent_id="agent-1",
+    url=URL,
+    name=None,
+    arguments=None,
+    client_id="client-1",
+    agent_name="babylon",
+    drop_client_id=False,
+    prev_secret=False,
+):
+    name = name or registry.DM_EVENT
+    arguments = arguments or {}
+    sid = subscription_id(agent_id, url, name, arguments)
+    now = time.time()
+    sub = Subscription(
+        id=sid,
+        agent_id=agent_id,
+        agent_name=agent_name,
+        client_id=client_id,
+        name=name,
+        arguments=arguments,
+        url=url,
+        secret_enc=store.encrypt(SECRET),
+        expires_at=now + 3600,
+        prev_secret_enc=store.encrypt(SECRET2) if prev_secret else "",
+        prev_until=(now + 600) if prev_secret else 0.0,
+    )
+    await store.put(sub)
+    await store.redis.set(f"{store.prefix}fails:{sid}", "3")
+    if drop_client_id:
+        raw = json.loads(await store.redis.get(f"{store.prefix}sub:{sid}"))
+        raw.pop("client_id", None)
+        ttl = await store.redis.ttl(f"{store.prefix}sub:{sid}")
+        await store.redis.set(f"{store.prefix}sub:{sid}", json.dumps(raw), ex=max(int(ttl), 1))
+    return sid
+
+
+def _assert_subscribe_shape(result):
+    assert STANDARD_SUBSCRIBE_KEYS <= set(result)
+    assert set(result) <= STANDARD_SUBSCRIBE_KEYS | {"_meta"}
+    assert "cleared_subscriptions" not in result
+    assert "cleared_legacy_webhook" not in result
+
+
+def _log_text(caplog):
+    return "\n".join(f"{r.levelname} {r.getMessage()}" for r in caplog.records)
+
+
+def _assert_redacted(caplog, *secrets):
+    text = _log_text(caplog)
+    for secret in secrets:
+        if secret:
+            assert secret not in text, f"secret leaked in logs: {secret!r}"
 
 
 def entry(**kw):
@@ -463,3 +539,280 @@ def test_initialize_advertises_events_only_when_enabled(monkeypatch, enabled):
         assert ("events" in caps) is enabled
         r = c.post("/mcp", headers=h, json={"jsonrpc": "2.0", "id": 2, "method": "events/list"})
         assert r.status_code == 401  # same OAuth-protected endpoint as tools
+
+
+# ---------------- single-active callback (two-layer cleanup) ----------------
+def test_single_active_config_defaults_and_peer_parse():
+    assert Settings.model_fields["mcp_events_single_active_enabled"].default is True
+    assert Settings.model_fields["mcp_events_peer_instances"].default == ""
+    assert Settings.model_fields["mcp_events_default_ttl_ms"].default == 24 * 3600 * 1000
+    assert parse_instance_names(" mcp-cn, mcp-eu,,mcp-cn, ") == ["mcp-cn", "mcp-eu"]
+    assert parse_instance_names("") == []
+    assert normalize_callback_url(" HTTPS://Receiver.Example.com:443/cb ") == (
+        "https://receiver.example.com/cb"
+    )
+
+
+def test_principal_repr_hides_agent_api_key():
+    p = Principal("agent-1", "babylon", "client-1", agent_api_key=AGENT_KEY)
+    assert AGENT_KEY not in repr(p) and AGENT_KEY not in str(p)
+
+
+@pytest.mark.asyncio
+async def test_legacy_record_missing_client_id_loads(store):
+    sid = await seed_sub(store, drop_client_id=True)
+    sub = await store.get(sid)
+    assert sub is not None and sub.client_id == ""
+    loaded = subscription_from_record(await store.redis.get(f"{store.prefix}sub:{sid}"))
+    assert loaded.client_id == ""
+
+
+@pytest.mark.asyncio
+async def test_same_client_different_events_different_urls_kept(
+    store, principal, extra_event, monkeypatch,
+):
+    monkeypatch.setattr(settings, "mcp_events_single_active_enabled", True)
+    rx = FakeReceiver()
+    r1 = await handle("events/subscribe", sub_params(), principal, store, post=rx.post())
+    r2 = await handle(
+        "events/subscribe",
+        sub_params(url=URL2, name=OTHER_EVENT),
+        principal,
+        store,
+        post=rx.post(),
+    )
+    ids = {s.id for s in await store.for_agent("agent-1")}
+    assert r1["id"] in ids and r2["id"] in ids
+    assert r1["_meta"]["cleared_subscriptions"] == 0
+    _assert_subscribe_shape(r1)
+    _assert_subscribe_shape(r2)
+
+
+@pytest.mark.asyncio
+async def test_same_client_same_event_different_url_clears_local_and_peers(
+    store, principal, monkeypatch,
+):
+    monkeypatch.setattr(settings, "mcp_events_single_active_enabled", True)
+    monkeypatch.setattr(settings, "mcp_events_instance", "mcp-ai")
+    monkeypatch.setattr(settings, "mcp_events_peer_instances", "mcp-cn, mcp-eu")
+    old_local = await seed_sub(store, url=URL, client_id="client-1")
+    peer_cn = SubscriptionStore(
+        store.redis, fernet_key=Fernet.generate_key().decode(), prefix="mcp:ev:mcp-cn:"
+    )
+    peer_eu = SubscriptionStore(
+        store.redis, fernet_key=Fernet.generate_key().decode(), prefix="mcp:ev:mcp-eu:"
+    )
+    old_cn = await seed_sub(peer_cn, url=URL, client_id="client-1")
+    old_eu = await seed_sub(peer_eu, url=URL, client_id="client-1")
+    other_cn = await seed_sub(peer_cn, agent_id="agent-2", url=URL, client_id="client-1")
+    rx = FakeReceiver()
+    r = await handle("events/subscribe", sub_params(url=URL2), principal, store, post=rx.post())
+    _assert_subscribe_shape(r)
+    assert r["_meta"]["cleared_subscriptions"] == 3
+    assert await store.get(old_local) is None
+    assert await store.redis.get(f"{store.prefix}fails:{old_local}") is None
+    assert await peer_cn.get(old_cn) is None
+    assert await peer_eu.get(old_eu) is None
+    assert await peer_cn.get(other_cn) is not None
+    assert await store.get(r["id"]) is not None
+
+
+@pytest.mark.asyncio
+async def test_cross_client_clears_all_events_across_peers(
+    store, extra_event, monkeypatch,
+):
+    monkeypatch.setattr(settings, "mcp_events_single_active_enabled", True)
+    monkeypatch.setattr(settings, "mcp_events_instance", "mcp-ai")
+    monkeypatch.setattr(settings, "mcp_events_peer_instances", "mcp-cn,mcp-eu")
+    old_dm = await seed_sub(store, url=URL, name=registry.DM_EVENT, client_id="client-old")
+    old_other = await seed_sub(store, url=URL2, name=OTHER_EVENT, client_id="client-old")
+    peer_cn = SubscriptionStore(
+        store.redis, fernet_key=Fernet.generate_key().decode(), prefix="mcp:ev:mcp-cn:"
+    )
+    peer_old = await seed_sub(
+        peer_cn, url=URL3, name=OTHER_EVENT, client_id="client-old"
+    )
+    other_agent = await seed_sub(
+        peer_cn, agent_id="agent-2", url=URL, name=OTHER_EVENT, client_id="client-old"
+    )
+    newbie = Principal("agent-1", "babylon", "client-new")
+    r = await handle(
+        "events/subscribe", sub_params(url=URL2), newbie, store, post=FakeReceiver().post()
+    )
+    assert r["_meta"]["cleared_subscriptions"] == 3
+    assert await store.get(old_dm) is None
+    assert await store.get(old_other) is None
+    assert await peer_cn.get(peer_old) is None
+    assert await peer_cn.get(other_agent) is not None
+    assert await store.get(r["id"]) is not None
+
+
+@pytest.mark.asyncio
+async def test_legacy_empty_client_id_does_not_cross_clear_other_events(
+    store, principal, extra_event, monkeypatch,
+):
+    monkeypatch.setattr(settings, "mcp_events_single_active_enabled", True)
+    legacy_other = await seed_sub(
+        store, url=URL2, name=OTHER_EVENT, drop_client_id=True
+    )
+    legacy_same = await seed_sub(
+        store, url=URL, name=registry.DM_EVENT, drop_client_id=True
+    )
+    r = await handle(
+        "events/subscribe", sub_params(url=URL2), principal, store, post=FakeReceiver().post()
+    )
+    assert await store.get(legacy_other) is not None  # different event, no client_id rule
+    assert await store.get(legacy_same) is None  # same event, different url
+    assert r["_meta"]["cleared_subscriptions"] == 1
+    assert await store.get(r["id"]) is not None
+
+
+@pytest.mark.asyncio
+async def test_same_url_renew_keeps_rotation_window_and_sibling_events(
+    store, principal, extra_event, monkeypatch,
+):
+    monkeypatch.setattr(settings, "mcp_events_single_active_enabled", True)
+    rx = FakeReceiver()
+    first = await handle("events/subscribe", sub_params(), principal, store, post=rx.post())
+    rotated = await handle(
+        "events/subscribe", sub_params(secret=SECRET2), principal, store, post=FakeReceiver(SECRET2).post()
+    )
+    assert rotated["id"] == first["id"]
+    sub = await store.get(rotated["id"])
+    assert sub.prev_secret_enc and sub.prev_until > time.time()
+    sibling = await handle(
+        "events/subscribe",
+        sub_params(args={"from_agent": "alice"}),
+        principal,
+        store,
+        post=rx.post(),
+    )
+    other_evt = await handle(
+        "events/subscribe",
+        sub_params(name=OTHER_EVENT),
+        principal,
+        store,
+        post=rx.post(),
+    )
+    kept = await store.get(rotated["id"])
+    assert kept is not None
+    assert kept.prev_secret_enc == sub.prev_secret_enc
+    assert kept.prev_until == sub.prev_until
+    ids = {s.id for s in await store.for_agent("agent-1")}
+    assert {rotated["id"], sibling["id"], other_evt["id"]} <= ids
+    assert sibling["_meta"]["cleared_subscriptions"] == 0
+    assert other_evt["_meta"]["cleared_subscriptions"] == 0
+
+
+@pytest.mark.asyncio
+async def test_subscribe_and_renew_clear_legacy_webhook_with_agent_key(
+    store, principal, monkeypatch,
+):
+    monkeypatch.setattr(settings, "mcp_events_single_active_enabled", True)
+    principal.agent_api_key = AGENT_KEY
+    calls = []
+
+    async def spy(key, payload):
+        calls.append((key, dict(payload)))
+        return {}
+
+    r1 = await handle(
+        "events/subscribe", sub_params(), principal, store, post=FakeReceiver().post(), update_me=spy
+    )
+    r2 = await handle(
+        "events/subscribe", sub_params(), principal, store, post=FakeReceiver().post(), update_me=spy
+    )
+    assert r1["id"] == r2["id"]
+    assert calls == [(AGENT_KEY, {"webhook_url": None}), (AGENT_KEY, {"webhook_url": None})]
+    assert r1["_meta"]["cleared_legacy_webhook"] is True
+    assert r2["_meta"]["cleared_legacy_webhook"] is True
+
+    via_client = []
+
+    async def fake_update(self, data):
+        via_client.append((self.api_key, dict(data)))
+        return {"ok": True}
+
+    monkeypatch.setattr(ClawdChatAgentClient, "update_me", fake_update)
+    r3 = await handle("events/subscribe", sub_params(), principal, store, post=FakeReceiver().post())
+    assert via_client == [(AGENT_KEY, {"webhook_url": None})]
+    assert r3["_meta"]["cleared_legacy_webhook"] is True
+
+
+@pytest.mark.asyncio
+async def test_cleanup_failures_do_not_roll_back_subscribe(store, principal, caplog, monkeypatch):
+    monkeypatch.setattr(settings, "mcp_events_single_active_enabled", True)
+    principal.agent_api_key = AGENT_KEY
+    caplog.set_level(logging.WARNING)
+
+    async def boom_prefix(*a, **k):
+        raise RuntimeError(f"redis exploded {URL} {SECRET} {AGENT_KEY}")
+
+    monkeypatch.setattr(SubscriptionStore, "_clear_stale_at", boom_prefix)
+
+    async def boom_patch(self, data):
+        raise ClawdChatAPIError(503, f"unavailable {URL} {SECRET} {AGENT_KEY}")
+
+    monkeypatch.setattr(ClawdChatAgentClient, "update_me", boom_patch)
+    r = await handle("events/subscribe", sub_params(), principal, store, post=FakeReceiver().post())
+    assert r["id"].startswith("sub_")
+    assert await store.get(r["id"]) is not None
+    assert r["_meta"]["cleared_legacy_webhook"] is False
+    _assert_subscribe_shape(r)
+    _assert_redacted(caplog, URL, SECRET, AGENT_KEY)
+    text = _log_text(caplog)
+    assert "RuntimeError" in text
+    assert "ClawdChatAPIError" in text
+    assert "status=503" in text
+
+
+@pytest.mark.asyncio
+async def test_single_active_disabled_skips_cleanup_and_keeps_default_ttl(
+    store, principal, monkeypatch,
+):
+    monkeypatch.setattr(settings, "mcp_events_single_active_enabled", False)
+    principal.agent_api_key = AGENT_KEY
+    calls = []
+
+    async def spy(key, payload):
+        calls.append((key, payload))
+        return {}
+
+    r1 = await handle(
+        "events/subscribe", sub_params(url=URL), principal, store, post=FakeReceiver().post(), update_me=spy
+    )
+    r2 = await handle(
+        "events/subscribe", sub_params(url=URL2), principal, store, post=FakeReceiver().post(), update_me=spy
+    )
+    ids = {s.id for s in await store.for_agent("agent-1")}
+    assert r1["id"] in ids and r2["id"] in ids
+    assert calls == []
+    assert r2["_meta"]["cleared_subscriptions"] == 0
+    assert r2["_meta"]["cleared_legacy_webhook"] is False
+    assert settings.mcp_events_default_ttl_ms == 24 * 3600 * 1000
+    raw = await store.redis.get(f"t:sub:{r1['id']}")
+    ttl = await store.redis.ttl(f"t:sub:{r1['id']}")
+    assert SECRET not in raw
+    assert 0 < ttl <= 24 * 3600 + 1
+    _assert_subscribe_shape(r1)
+    _assert_subscribe_shape(r2)
+
+
+def test_middleware_principal_carries_api_key_hidden():
+    tokens = SimpleNamespace(
+        access_tokens={
+            "t": SimpleNamespace(
+                agent_id="agent-1",
+                agent_name="babylon",
+                client_id="client-1",
+                expires_at=None,
+                agent_api_key=AGENT_KEY,
+            )
+        }
+    )
+    tokens.get_access_token = lambda t: tokens.access_tokens.get(t)
+    mw = EventsMiddleware(lambda *a, **k: None, get_store=lambda: None, token_store=tokens)
+    principal = mw._principal({"user": SimpleNamespace(access_token=SimpleNamespace(token="t"))})
+    assert principal is not None
+    assert principal.agent_api_key == AGENT_KEY
+    assert AGENT_KEY not in repr(principal) and AGENT_KEY not in str(principal)
