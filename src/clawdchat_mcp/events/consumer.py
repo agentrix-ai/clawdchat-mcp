@@ -43,22 +43,32 @@ async def ensure_group(redis: Any, stream: str, group: str) -> None:
 
 
 async def _fanout_agent_ids(store: SubscriptionStore, actor_id: str, event_name: str) -> list[str]:
+    """Intersect followers with this instance's live subscribers, then apply the cap.
+
+    Capping *before* the intersection would randomly drop local subscribers when
+    the shared followers set exceeds ``MCP_EVENTS_FANOUT_MAX`` (Redis SET order
+    is undefined).
+    """
     if not actor_id:
         return []
-    raw = await store.redis.smembers(followers_route_key(actor_id))
-    followers = [_decode(x) for x in (raw or [])]
-    total = len(followers)
+    live = await store.subscriber_ids_for_event(event_name)
+    if not live:
+        return []
+    raw = await store.redis.sinter(
+        followers_route_key(actor_id), store._event_agents_key(event_name)
+    )
+    targets = [aid for aid in (_decode(x) for x in (raw or [])) if aid in live]
     cap = max(0, int(settings.mcp_events_fanout_max))
+    total = len(targets)
     if cap and total > cap:
         logger.warning(
-            "MCP events fanout truncated followers=%d cap=%d actor=%s",
+            "MCP events fanout truncated targets=%d cap=%d actor=%s",
             total,
             cap,
             _h(actor_id),
         )
-        followers = followers[:cap]
-    local = await store.subscriber_ids_for_event(event_name)
-    return [agent_id for agent_id in followers if agent_id in local]
+        targets = targets[:cap]
+    return targets
 
 
 def _decode(value: Any) -> str:
@@ -239,11 +249,12 @@ async def flush_due_digests(
     results: list[str] = []
     for sid in sids:
         buf = await store.load_digest(sid)
-        await store.clear_digest(sid)
         if not buf or int(buf.get("count") or 0) <= 0:
+            await store.clear_digest(sid)
             continue
         sub = await store.get(sid)
         if sub is None or sub.name != spec.name:
+            await store.clear_digest(sid)
             continue
         payload = registry.build_digest_event(
             agent_name=sub.agent_name,
@@ -255,9 +266,19 @@ async def flush_due_digests(
             window_end=str(buf.get("window_end") or ""),
             window_bucket=int(buf.get("window_bucket") or 0),
         )
-        results.append(
-            await _deliver_payload(sub, payload, spec, store, token_store, post, sleep, sem)
-        )
+        outcome = await _deliver_payload(sub, payload, spec, store, token_store, post, sleep, sem)
+        results.append(outcome)
+        # Keep the Redis buffer on temporary failure / rate-limit so the next
+        # flush can retry. New posts that arrived during this attempt stay in
+        # the live key (we never write the snapshot back). Clear only after
+        # success or a confirmed drop (410 / revoked / consecutive-fail delete,
+        # already-sent, or 413).
+        if outcome in {"delivered", "duplicate", "dropped"}:
+            await store.consume_digest_snapshot(sid, buf, now=now)
+        elif outcome in {"gone", "revoked"}:
+            pass  # store.delete already dropped the digest key
+        elif outcome == "failed" and await store.get(sid) is None:
+            pass  # consecutive-fail delete already dropped it
     return results
 
 

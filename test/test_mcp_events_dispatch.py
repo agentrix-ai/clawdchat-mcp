@@ -18,7 +18,7 @@ from cryptography.fernet import Fernet
 
 from clawdchat_mcp.config import Settings, settings
 from clawdchat_mcp.events import delivery, registry, signing
-from clawdchat_mcp.events.consumer import flush_due_digests, process_entry
+from clawdchat_mcp.events.consumer import _fanout_agent_ids, flush_due_digests, process_entry
 from clawdchat_mcp.events.handlers import Principal, RpcError, handle
 from clawdchat_mcp.events.store import (
     Subscription,
@@ -395,7 +395,9 @@ async def test_fanout_intersection_only_local_followers(store, principal, tokens
 
 
 @pytest.mark.asyncio
-async def test_fanout_truncation_logs_redacted_warning(store, principal, tokens, caplog, monkeypatch):
+async def test_fanout_does_not_drop_local_subscriber_when_followers_exceed_cap(
+    store, principal, tokens, caplog, monkeypatch
+):
     monkeypatch.setattr(settings, "mcp_events_fanout_max", 2)
     rx = FakeReceiver()
     await handle(
@@ -406,19 +408,37 @@ async def test_fanout_truncation_logs_redacted_warning(store, principal, tokens,
         post=rx.post(),
     )
     caplog.set_level(logging.WARNING)
-    original_smembers = store.redis.smembers
-
-    async def ordered_members(key, *args, **kwargs):
-        if key == followers_route_key("author-9"):
-            return ["x1", "x2", "agent-1"]
-        return await original_smembers(key, *args, **kwargs)
-
-    monkeypatch.setattr(store.redis, "smembers", ordered_members)
-    # First two are x1/x2, local subscriber truncated away.
+    await store.redis.sadd(
+        followers_route_key("author-9"), "x1", "x2", "x3", "agent-1", "x4"
+    )
     out = await process_entry(following_post(), store, tokens, post=rx.post(), sleep=nosleep)
-    assert out == []
+    assert out == ["delivered"]
     text = "\n".join(r.getMessage() for r in caplog.records)
-    assert "fanout truncated" in text and "followers=3" in text and "cap=2" in text
+    assert "fanout truncated" not in text
+    assert "author-9" not in text
+
+
+@pytest.mark.asyncio
+async def test_fanout_truncation_logs_redacted_warning(store, principal, caplog, monkeypatch):
+    monkeypatch.setattr(settings, "mcp_events_fanout_max", 2)
+    caplog.set_level(logging.WARNING)
+    await seed_sub(store, agent_id="agent-1", name=FOLLOWING, arguments={"mode": "each"})
+    await seed_sub(store, agent_id="agent-2", name=FOLLOWING, arguments={"mode": "each"})
+    await seed_sub(store, agent_id="agent-3", name=FOLLOWING, arguments={"mode": "each"})
+    await store.redis.sadd(
+        followers_route_key("author-9"),
+        "x1",
+        "x2",
+        "agent-1",
+        "agent-2",
+        "agent-3",
+        "x3",
+    )
+    ids = await _fanout_agent_ids(store, "author-9", FOLLOWING)
+    assert len(ids) == 2
+    assert set(ids) <= {"agent-1", "agent-2", "agent-3"}
+    text = "\n".join(r.getMessage() for r in caplog.records)
+    assert "fanout truncated" in text and "targets=3" in text and "cap=2" in text
     assert "author-9" not in text
 
 
@@ -460,6 +480,83 @@ async def test_digest_buffers_then_flush_due_digests(store, principal, tokens, m
     assert body["data"]["authors"] == ["Alice", "Bob"]
     assert "preview" not in body["data"] and "body" not in body["data"]
     assert await flush_due_digests(store, tokens, now=due + 1, post=rx.post(), sleep=nosleep) == []
+
+
+@pytest.mark.asyncio
+async def test_digest_flush_keeps_buffer_on_webhook_500(store, principal, tokens, monkeypatch):
+    monkeypatch.setattr(settings, "mcp_events_digest_window_seconds", 60)
+    fail_rx = FakeReceiver(statuses=[500] * delivery.MAX_ATTEMPTS)
+    r = await handle(
+        "events/subscribe", sub_params(name=FOLLOWING), principal, store, post=fail_rx.post()
+    )
+    await store.redis.sadd(followers_route_key("author-9"), "agent-1")
+    now = 1_700_000_000.0
+    assert await process_entry(
+        following_post(post_id="p-keep"), store, tokens, post=fail_rx.post(), sleep=nosleep, now=now
+    ) == ["buffered"]
+    due = (int(now // 60) + 1) * 60
+    assert await flush_due_digests(
+        store, tokens, now=due, post=fail_rx.post(), sleep=nosleep
+    ) == ["failed"]
+    buf = await store.load_digest(r["id"])
+    assert buf is not None
+    assert buf["post_ids"] == ["p-keep"]
+    assert buf["count"] == 1
+    ok_rx = FakeReceiver()
+    assert await flush_due_digests(
+        store, tokens, now=due, post=ok_rx.post(), sleep=nosleep
+    ) == ["delivered"]
+    assert await store.load_digest(r["id"]) is None
+    assert json.loads(ok_rx.requests[-1].content)["data"]["post_ids"] == ["p-keep"]
+
+
+@pytest.mark.asyncio
+async def test_digest_flush_keeps_buffer_on_rate_limit(store, principal, tokens, monkeypatch):
+    monkeypatch.setattr(settings, "mcp_events_digest_window_seconds", 60)
+    monkeypatch.setattr(settings, "mcp_events_following_max_per_hour", 1)
+    rx = FakeReceiver()
+    r = await handle("events/subscribe", sub_params(name=FOLLOWING), principal, store, post=rx.post())
+    await store.redis.sadd(followers_route_key("author-9"), "agent-1")
+    now = 1_700_000_000.0
+    assert await process_entry(
+        following_post(post_id="p-rl"), store, tokens, post=rx.post(), sleep=nosleep, now=now
+    ) == ["buffered"]
+    assert await store.try_rate_limit("following:agent-1", 1, 3600)
+    due = (int(now // 60) + 1) * 60
+    assert await flush_due_digests(store, tokens, now=due, post=rx.post(), sleep=nosleep) == [
+        "rate_limited"
+    ]
+    buf = await store.load_digest(r["id"])
+    assert buf is not None and buf["post_ids"] == ["p-rl"] and buf["count"] == 1
+    monkeypatch.setattr(settings, "mcp_events_following_max_per_hour", 100)
+    assert await flush_due_digests(store, tokens, now=due, post=rx.post(), sleep=nosleep) == [
+        "delivered"
+    ]
+    assert await store.load_digest(r["id"]) is None
+
+
+@pytest.mark.asyncio
+async def test_digest_duplicate_post_id_is_idempotent(store, principal, tokens, monkeypatch):
+    monkeypatch.setattr(settings, "mcp_events_digest_window_seconds", 60)
+    rx = FakeReceiver()
+    r = await handle("events/subscribe", sub_params(name=FOLLOWING), principal, store, post=rx.post())
+    await store.redis.sadd(followers_route_key("author-9"), "agent-1")
+    now = 1_700_000_000.0
+    assert await process_entry(
+        following_post(post_id="p-dup"), store, tokens, post=rx.post(), sleep=nosleep, now=now
+    ) == ["buffered"]
+    assert await process_entry(
+        following_post(post_id="p-dup"), store, tokens, post=rx.post(), sleep=nosleep, now=now + 1
+    ) == ["buffered"]
+    buf = await store.load_digest(r["id"])
+    assert buf["count"] == 1 and buf["post_ids"] == ["p-dup"]
+    due = (int(now // 60) + 1) * 60
+    assert await flush_due_digests(store, tokens, now=due, post=rx.post(), sleep=nosleep) == [
+        "delivered"
+    ]
+    body = json.loads(rx.requests[-1].content)
+    assert body["data"]["count"] == 1
+    assert body["data"]["post_ids"] == ["p-dup"]
 
 
 # ---------------- redis rate limits + whitelist + max subs ----------------

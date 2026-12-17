@@ -381,17 +381,19 @@ class SubscriptionStore:
                 "agent_name": sub.agent_name,
                 "authors": [],
                 "post_ids": [],
+                "seen_ids": [],
                 "count": 0,
             }
-        buf["count"] = int(buf.get("count") or 0) + 1
-        authors = [str(a) for a in (buf.get("authors") or []) if a]
-        if author and author not in authors:
-            authors.append(author)
-        buf["authors"] = authors
-        post_ids = [str(p) for p in (buf.get("post_ids") or []) if p]
-        if post_id and post_id not in post_ids and len(post_ids) < max_posts:
-            post_ids.append(post_id)
-        buf["post_ids"] = post_ids
+        seen = [str(p) for p in (buf.get("seen_ids") or buf.get("post_ids") or []) if p]
+        if post_id and post_id not in seen:
+            seen.append(post_id)
+            authors = [str(a) for a in (buf.get("authors") or []) if a]
+            if author and author not in authors:
+                authors.append(author)
+            buf["authors"] = authors
+            buf["seen_ids"] = seen
+            buf["post_ids"] = seen[:max_posts]
+            buf["count"] = len(seen)
         flush_at = float(buf.get("flush_at") or (now + window))
         ttl = max(int(flush_at - now) + window, window)
         await self.redis.set(key, json.dumps(buf), ex=ttl)
@@ -418,6 +420,41 @@ class SubscriptionStore:
     async def clear_digest(self, sid: str) -> None:
         await self.redis.delete(self._digest_key(sid))
         await self.redis.zrem(self._digest_due_key(), sid)
+
+    async def consume_digest_snapshot(
+        self, sid: str, snapshot: dict[str, Any], *, now: Optional[float] = None
+    ) -> None:
+        """Drop a delivered snapshot without clobbering posts that arrived mid-flush."""
+        now = time.time() if now is None else now
+        current = await self.load_digest(sid)
+        if current is None:
+            await self.redis.zrem(self._digest_due_key(), sid)
+            return
+        delivered = {
+            str(p) for p in (snapshot.get("seen_ids") or snapshot.get("post_ids") or []) if p
+        }
+        delivered_count = int(snapshot.get("count") or 0)
+        current_seen = [str(p) for p in (current.get("seen_ids") or current.get("post_ids") or []) if p]
+        remaining = [p for p in current_seen if p not in delivered]
+        remaining_count = int(current.get("count") or 0) - delivered_count
+        if remaining_count < len(remaining):
+            remaining_count = len(remaining)
+        if not remaining and remaining_count <= 0:
+            await self.clear_digest(sid)
+            return
+        window = max(1, int(settings.mcp_events_digest_window_seconds))
+        max_posts = max(1, int(settings.mcp_events_digest_max_posts))
+        bucket = int(now // window)
+        current["seen_ids"] = remaining
+        current["post_ids"] = remaining[:max_posts]
+        current["count"] = remaining_count
+        current["window_bucket"] = bucket
+        current["window_start"] = _iso_utc(bucket * window)
+        current["window_end"] = _iso_utc((bucket + 1) * window)
+        current["flush_at"] = (bucket + 1) * window
+        ttl = max(int(current["flush_at"] - now) + window, window)
+        await self.redis.set(self._digest_key(sid), json.dumps(current), ex=ttl)
+        await self.redis.zadd(self._digest_due_key(), {sid: current["flush_at"]})
 
 
 def _should_clear_stale(
