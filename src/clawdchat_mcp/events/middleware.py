@@ -76,4 +76,9 @@ class EventsMiddleware:
         data = self.token_store.get_access_token(token)
         if not data or not data.agent_id:
             return None
-        return Principal(data.agent_id, data.agent_name, data.client_id)
+        return Principal(
+            data.agent_id,
+            data.agent_name,
+            data.client_id,
+            agent_api_key=getattr(data, "agent_api_key", "") or "",
+        )

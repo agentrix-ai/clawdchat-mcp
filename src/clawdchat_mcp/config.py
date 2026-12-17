@@ -3,6 +3,19 @@
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
+def parse_instance_names(raw: str) -> list[str]:
+    """Split a comma-separated instance list: strip, drop empties, dedupe (order kept)."""
+    seen: set[str] = set()
+    out: list[str] = []
+    for part in (raw or "").split(","):
+        name = part.strip()
+        if not name or name in seen:
+            continue
+        seen.add(name)
+        out.append(name)
+    return out
+
+
 class Settings(BaseSettings):
     """MCP Server settings, loaded from environment / .env file."""
 
@@ -38,15 +51,25 @@ class Settings(BaseSettings):
     mcp_events_secret_key: str = ""
     redis_url: str = "redis://localhost:6379/0"
     mcp_events_stream_key: str = "dm:events"
-    # One consumer group + key prefix per instance (.ai / .cn run separately).
+    # One consumer group + Redis key prefix per instance (name is configured, not hardcoded).
     mcp_events_instance: str = "mcp-ai"
     mcp_events_default_ttl_ms: int = 24 * 3600 * 1000
     mcp_events_max_ttl_ms: int = 7 * 24 * 3600 * 1000
     mcp_events_min_ttl_ms: int = 60 * 1000
+    # After events/subscribe: same event + other URL is dropped; other OAuth client_id
+    # (both nonempty and different) drops that agent's entire old-client set.
+    mcp_events_single_active_enabled: bool = True
+    # Extra instance names sharing Redis (comma-separated). Empty = this instance only.
+    # Example: an instance named mcp-ai sets "mcp-cn"; names are never hardcoded.
+    mcp_events_peer_instances: str = ""
     # Optional egress proxy used ONLY by the outbound MCP Events webhook client
     # (callback verification + event delivery). Empty = direct (default).
     # e.g. "socks5h://127.0.0.1:40000" (Cloudflare WARP proxy mode). Never logged.
     mcp_events_webhook_proxy: str = ""
+
+    @property
+    def mcp_events_peer_instance_names(self) -> list[str]:
+        return parse_instance_names(self.mcp_events_peer_instances)
 
     @property
     def mcp_endpoint(self) -> str:
