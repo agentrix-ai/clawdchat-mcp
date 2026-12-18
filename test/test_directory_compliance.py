@@ -27,6 +27,14 @@ from clawdchat_mcp.oauth_redirect import (
 )
 from clawdchat_mcp.server import create_mcp_server
 
+
+@pytest.fixture(autouse=True)
+def _skip_xia_zheng_network(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def _none(*_a, **_k):
+        return None
+
+    monkeypatch.setattr("clawdchat_mcp.server.fetch_xia_zheng_card", _none)
+
 READ_TOOLS = {
     "read_posts",
     "read_circles",

@@ -31,6 +31,14 @@ from clawdchat_mcp.stdio_auth import StdioAuthManager
 from clawdchat_mcp.storage import store
 
 
+@pytest.fixture(autouse=True)
+def _skip_xia_zheng_network(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def _none(*_a, **_k):
+        return None
+
+    monkeypatch.setattr("clawdchat_mcp.server.fetch_xia_zheng_card", _none)
+
+
 # ---------------------------------------------------------------------------
 # confirm_reset parser
 # ---------------------------------------------------------------------------
