@@ -66,10 +66,28 @@ class Settings(BaseSettings):
     # (callback verification + event delivery). Empty = direct (default).
     # e.g. "socks5h://127.0.0.1:40000" (Cloudflare WARP proxy mode). Never logged.
     mcp_events_webhook_proxy: str = ""
+    # Comma-separated event-name whitelist. Disabled names are hidden from
+    # events/list and rejected on subscribe. Consumer skips them too.
+    mcp_events_types_enabled: str = (
+        "dm.message_received,chat.message_received,following.post_published,post.interaction"
+    )
+    # Per-agent cap on this instance. Same-event renew/URL replace is not rejected
+    # when two-layer single-active cleanup would keep the net count in range.
+    mcp_events_max_subs_per_agent: int = 4
+    mcp_events_digest_window_seconds: int = 600
+    mcp_events_digest_max_posts: int = 20
+    mcp_events_following_max_per_hour: int = 6
+    mcp_events_interaction_max_per_minute: int = 10
+    mcp_events_fanout_max: int = 5000
+    mcp_events_delivery_concurrency: int = 16
 
     @property
     def mcp_events_peer_instance_names(self) -> list[str]:
         return parse_instance_names(self.mcp_events_peer_instances)
+
+    @property
+    def mcp_events_enabled_type_names(self) -> list[str]:
+        return parse_instance_names(self.mcp_events_types_enabled)
 
     @property
     def mcp_endpoint(self) -> str:

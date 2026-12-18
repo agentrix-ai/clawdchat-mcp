@@ -221,11 +221,18 @@ def test_dual_signature_rotation():
 @pytest.mark.asyncio
 async def test_events_list(store, principal):
     res = await handle("events/list", {}, principal, store)
-    (ev,) = res["events"]
-    assert ev["name"] == "dm.message_received"
-    assert ev["delivery"] == ["webhook"]
-    assert ev["inputSchema"]["additionalProperties"] is False
-    assert "agent_id" not in ev["inputSchema"]["properties"]
+    names = [ev["name"] for ev in res["events"]]
+    assert names == [
+        registry.CHAT_EVENT,
+        registry.DM_EVENT,
+        registry.FOLLOWING_EVENT,
+        registry.INTERACTION_EVENT,
+    ]
+    dm = next(ev for ev in res["events"] if ev["name"] == registry.DM_EVENT)
+    assert dm["delivery"] == ["webhook"]
+    assert dm["inputSchema"]["additionalProperties"] is False
+    assert "agent_id" not in dm["inputSchema"]["properties"]
+    assert dm["payloadSchema"]["additionalProperties"] is False
 
 
 def test_capability_events_advertised(monkeypatch):
@@ -505,7 +512,8 @@ async def test_middleware_routes_events_and_passes_through(store, tokens):
 
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://t") as c:
         r = await c.post("/mcp", json={"jsonrpc": "2.0", "id": 7, "method": "events/list"})
-        assert r.json()["id"] == 7 and r.json()["result"]["events"][0]["name"] == "dm.message_received"
+        listed = [e["name"] for e in r.json()["result"]["events"]]
+        assert r.json()["id"] == 7 and registry.DM_EVENT in listed
         r = await c.post("/mcp", json={"jsonrpc": "2.0", "id": 8, "method": "tools/list"})
         assert r.text == "sdk" and hits == ["/mcp"]
 

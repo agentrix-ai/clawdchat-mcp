@@ -21,7 +21,9 @@ from .store import (
     ROTATION_WINDOW_SECONDS,
     Subscription,
     SubscriptionStore,
+    _should_clear_stale,
     event_instance_prefix,
+    normalize_callback_url,
     subscription_id,
 )
 
@@ -76,14 +78,20 @@ def _iso(ts: float) -> str:
     return datetime.fromtimestamp(ts, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def _parse_common(params: Any, *, need_secret: bool) -> tuple[str, dict, str, Optional[str]]:
+def _parse_common(
+    params: Any, *, need_secret: bool, allow_disabled: bool = False
+) -> tuple[str, dict, str, Optional[str]]:
     if not isinstance(params, dict):
         raise RpcError(INVALID_PARAMS, "params must be an object")
     name = params.get("name")
-    if name not in registry.EVENTS:
+    if not registry.is_registered(name):
         raise RpcError(INVALID_PARAMS, f"unknown event: {name}")
+    if not allow_disabled and not registry.is_enabled(name):
+        raise RpcError(INVALID_PARAMS, f"disabled event: {name}")
     try:
-        arguments = registry.normalize_arguments(name, params.get("arguments"))
+        arguments = registry.normalize_arguments(
+            name, params.get("arguments"), allow_disabled=allow_disabled
+        )
     except registry.InvalidArguments as exc:
         raise RpcError(INVALID_PARAMS, str(exc))
     delivery = params.get("delivery")
@@ -121,6 +129,43 @@ def single_active_prefixes(store_prefix: str) -> list[str]:
             seen.add(prefix)
             prefixes.append(prefix)
     return prefixes
+
+
+async def _assert_within_sub_limit(
+    store: SubscriptionStore,
+    principal: Principal,
+    *,
+    name: str,
+    url: str,
+    sid: str,
+) -> None:
+    max_n = int(settings.mcp_events_max_subs_per_agent)
+    if max_n <= 0:
+        return
+    subs = await store.for_agent(principal.agent_id)
+    if any(sub.id == sid for sub in subs):
+        return  # renew
+    keep_url = normalize_callback_url(url)
+    remaining = 1  # the new / renewed row
+    for sub in subs:
+        if sub.id == sid:
+            continue
+        if settings.mcp_events_single_active_enabled and _should_clear_stale(
+            {
+                "agent_id": sub.agent_id,
+                "client_id": sub.client_id,
+                "name": sub.name,
+                "url": sub.url,
+            },
+            agent_id=principal.agent_id,
+            keep_url=keep_url,
+            event_name=name,
+            client_id=principal.client_id,
+        ):
+            continue
+        remaining += 1
+    if remaining > max_n:
+        raise RpcError(INVALID_PARAMS, "subscription limit exceeded")
 
 
 async def _clear_stale_subscriptions(
@@ -227,6 +272,9 @@ async def handle(
         name, arguments, url, secret = _parse_common(params, need_secret=True)
         ttl_ms = grant_ttl_ms(params)
         sid = subscription_id(principal.agent_id, url, name, arguments)
+        await _assert_within_sub_limit(
+            store, principal, name=name, url=url, sid=sid
+        )
         now = time.time()
         existing = await store.get(sid)
         if not await store.is_verified(principal.agent_id, url):
@@ -285,7 +333,9 @@ async def handle(
         )
 
     if method == "events/unsubscribe":
-        name, arguments, url, _ = _parse_common(params, need_secret=False)
+        name, arguments, url, _ = _parse_common(
+            params, need_secret=False, allow_disabled=True
+        )
         sid = subscription_id(principal.agent_id, url, name, arguments)
         await store.delete(sid, principal.agent_id)  # idempotent, scoped to caller
         logger.info("MCP events unsubscribe sub=%s agent=%s", sid, principal.agent_name)
