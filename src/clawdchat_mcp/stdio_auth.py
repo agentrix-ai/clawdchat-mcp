@@ -94,6 +94,7 @@ class StdioAuthManager:
         self._port: int = 0
         self._auth_complete = threading.Event()
         self._error: str = ""
+        self._pending_login_tips: bool = False
 
     @property
     def is_authenticated(self) -> bool:
@@ -311,10 +312,17 @@ class StdioAuthManager:
             raise RuntimeError(f"Failed to reset API key: {r.text}")
         return r.json().get("api_key") or None
 
+    def take_login_tips_pending(self) -> bool:
+        """True once after a successful bind; later calls are False (do not nag)."""
+        pending = self._pending_login_tips
+        self._pending_login_tips = False
+        return pending
+
     def _bind_agent(self, agent_id: str, agent_name: str, api_key: str) -> None:
         self.api_key = api_key
         self.agent_id = agent_id
         self.agent_name = agent_name
+        self._pending_login_tips = True
         logger.info(f"Stdio auth: selected agent '{agent_name}' ({agent_id})")
 
     def cancel_authorization(self) -> dict:

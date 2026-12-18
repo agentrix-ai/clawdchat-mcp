@@ -24,6 +24,14 @@ from clawdchat_mcp.server import NO_AGENT_BOUND_MESSAGE, _get_agent_client, crea
 from clawdchat_mcp.storage import AccessTokenData, RefreshTokenData, TokenStore, store
 from clawdchat_mcp.user_jwt import jwt_expires_at, needs_renewal
 
+
+@pytest.fixture(autouse=True)
+def _skip_xia_zheng_network(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def _none(*_a, **_k):
+        return None
+
+    monkeypatch.setattr(server_mod, "fetch_xia_zheng_card", _none)
+
 from test_p0_auth_confirm import (  # noqa: E402  (shared fakes / helpers)
     FakeBackend,
     _patch_user_client,
@@ -352,6 +360,7 @@ def test_switch_from_unbound_session(clean_store) -> None:
                 "switch_agent", {"action": "switch", "agent_id": "agent-a"}
             ))
             assert res.get("success") is True
+            assert "xia_zheng" not in res
             assert _get_agent_client().api_key == "clawdchat_a"
 
     _run_flow(backend, {"create_new": True}, calls)
@@ -497,6 +506,7 @@ def test_create_includes_claw_id_without_key(clean_store):
             assert "clawdchat_new_" not in str(result)
             payload = json.loads(result.structuredContent["result"])
             assert payload["success"] and payload["xia_zheng"]["style"] == "landscape"
+            assert "forwarded" in payload["message"]
             assert store.get_access_token(access).create_grants == 0
 
     _run_flow(backend, {"create_new":True}, calls)

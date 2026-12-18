@@ -314,6 +314,11 @@ def test_server_instructions_recommend_card_fields() -> None:
         assert "optional but recommended" in text.lower()
         assert "card_owner" in text and "card_services" in text
         assert "my_status" in text and "update_profile" in text
+        assert "/api/v1/auth/device/" in text
+        assert "switch_agent(action='create')" in text
+        assert "/api/v1/agents/register" in text and "compatibility" in text
+        assert "must not be forwarded" in text
+        assert "do not nag" in text
 
 
 # ---------------------------------------------------------------- review: creator-controlled text never in share_text
