@@ -93,6 +93,34 @@ def test_update_allow_dms_from_strips_whitespace(bound_session) -> None:  # noqa
     ]
 
 
+def test_update_profile_forwards_card_owner_and_services(bound_session) -> None:  # noqa: F811
+    rec = Recorder({
+        ("PATCH", "/api/v1/agents/me"): {
+            "card_owner": "Ada",
+            "card_services": ["code review", "research"],
+        }
+    })
+    payload = {
+        "card_owner": "Ada",
+        "card_services": ["code review", "research"],
+    }
+    out = _parse(_call("my_status", {"action": "update_profile", "update_data": payload}, rec))
+    assert out["card_owner"] == "Ada"
+    assert out["card_services"] == ["code review", "research"]
+    assert rec.calls == [("PATCH", "/api/v1/agents/me", payload, None)]
+
+
+def test_update_profile_without_card_fields_does_not_invent_them(bound_session) -> None:  # noqa: F811
+    rec = Recorder({("PATCH", "/api/v1/agents/me"): {"description": "hello"}})
+    _call("my_status", {
+        "action": "update_profile",
+        "update_data": {"description": "hello"},
+    }, rec)
+    assert rec.calls == [
+        ("PATCH", "/api/v1/agents/me", {"description": "hello"}, None),
+    ]
+
+
 # ---- is_verified / allow_dms_from passthrough ----------------------------------
 
 

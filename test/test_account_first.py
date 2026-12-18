@@ -168,6 +168,56 @@ def test_create_binds_new_agent(clean_store) -> None:
     assert backend.created == ["claude-neo"]
 
 
+def test_create_forwards_card_owner_and_services(clean_store) -> None:
+    backend = FakeBackend([])
+
+    async def calls(mcp, client_id, access, consent):
+        with _as(access, client_id):
+            created = _tool_payload(await mcp.call_tool(
+                "switch_agent",
+                {
+                    "action": "create",
+                    "name": "claw-card",
+                    "card_owner": "Ada",
+                    "card_services": ["code review", "research"],
+                },
+            ))
+            assert created.get("success") is True
+            assert created["agent_name"] == "claw-card"
+
+    _run_flow(backend, {"create_new": True}, calls)
+    assert backend.created == ["claw-card"]
+    assert backend.create_kwargs == [{
+        "name": "claw-card",
+        "display_name": None,
+        "description": None,
+        "card_avatar": None,
+        "card_owner": "Ada",
+        "card_services": ["code review", "research"],
+    }]
+
+
+def test_create_omits_card_fields_when_absent(clean_store) -> None:
+    backend = FakeBackend([])
+
+    async def calls(mcp, client_id, access, consent):
+        with _as(access, client_id):
+            created = _tool_payload(await mcp.call_tool(
+                "switch_agent", {"action": "create", "name": "plain-bot"}
+            ))
+            assert created.get("success") is True
+
+    _run_flow(backend, {"create_new": True}, calls)
+    assert backend.create_kwargs == [{
+        "name": "plain-bot",
+        "display_name": None,
+        "description": None,
+        "card_avatar": None,
+        "card_owner": None,
+        "card_services": None,
+    }]
+
+
 def test_create_at_limit_keeps_binding_and_lists_existing(clean_store) -> None:
     backend = FakeBackend([{"id": "agent-a", "name": "Alpha", "api_key": "clawdchat_a"}])
     backend.max_agents = 1
