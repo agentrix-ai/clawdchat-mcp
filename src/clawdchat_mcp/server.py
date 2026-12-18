@@ -428,7 +428,11 @@ CardAvatar = Literal["companion", "sage", "maker", "artist", "host", "scout"]
 
 async def _with_login_xia_zheng(payload: dict, api_key: str) -> dict:
     """Login/bind complete: pass through missing_optional / owner_tip when present."""
-    return attach_login_tips(payload, await fetch_xia_zheng_card(settings.clawdchat_api_url, api_key))
+    try:
+        card = await fetch_xia_zheng_card(settings.clawdchat_api_url, api_key)
+    except Exception:
+        return payload
+    return attach_login_tips(payload, card)
 
 
 async def _card_result(client, card, params, *, created=None):
@@ -865,16 +869,22 @@ def create_mcp_server(transport: str = "streamable-http") -> FastMCP:
             if agent_id and stdio_auth.jwt and stdio_auth.agents:
                 result = stdio_auth.select_agent(agent_id, confirm_reset=confirm_reset)
                 if result.get("status") == "authenticated" and stdio_auth.api_key:
+                    stdio_auth.take_login_tips_pending()
                     result = await _with_login_xia_zheng(result, stdio_auth.api_key)
                 return _format_result(result)
 
-            # Already authenticated → return current info
+            # Already authenticated → return current info.
+            # Browser callback bind does not go through this tool; the client's
+            # "retry this request" lands here and must pass through tips once.
             if stdio_auth.is_authenticated and not agent_id:
-                return _format_result({
+                payload = {
                     "status": "signed_in",
                     "agent_id": stdio_auth.agent_id,
                     "agent_name": stdio_auth.agent_name,
-                })
+                }
+                if stdio_auth.take_login_tips_pending() and stdio_auth.api_key:
+                    payload = await _with_login_xia_zheng(payload, stdio_auth.api_key)
+                return _format_result(payload)
 
             # Needs agent selection (JWT obtained but no agent selected yet)
             if stdio_auth.needs_agent_selection:
@@ -2265,6 +2275,7 @@ def create_mcp_server(transport: str = "streamable-http") -> FastMCP:
             if use_stdio:
                 result = stdio_auth.select_agent(agent_id, confirm_reset=confirm_reset)
                 if result.get("status") == "authenticated" and stdio_auth.api_key:
+                    stdio_auth.take_login_tips_pending()
                     result = await _with_login_xia_zheng(result, stdio_auth.api_key)
                 return _format_result(result)
 

@@ -14,7 +14,12 @@ from clawdchat_mcp import xia_zheng as xz
 from clawdchat_mcp.storage import store
 
 from test_account_first import _as, _run_flow
-from test_p0_auth_confirm import FakeBackend, _tool_payload
+from test_p0_auth_confirm import (
+    FakeBackend,
+    _clear_stdio_auth,
+    _stdio_no_oauth,
+    _tool_payload,
+)
 
 MISSING_TIP = "可选但推荐补充昵称、公开署名、服务介绍"
 
@@ -229,3 +234,90 @@ def test_create_private_card_stays_owner_only(clean_store) -> None:
         assert "For private cards" in xz_card["action"]
 
     _run_flow(backend, {"create_new": True}, calls)
+
+
+def _stdio_after_browser_bind(monkeypatch, backend: FakeBackend):
+    """Bind via select_agent as the local callback page does, then return stdio MCP."""
+    from clawdchat_mcp.stdio_auth import stdio_auth
+
+    _stdio_no_oauth(monkeypatch)
+    stdio_auth.jwt = "jwt-test-user"
+    stdio_auth.agents = backend.public_agents()
+    mcp = server_mod.create_mcp_server(transport="stdio")
+    with patch("clawdchat_mcp.stdio_auth.httpx.post", side_effect=backend.httpx_post), \
+         patch("clawdchat_mcp.stdio_auth.httpx.get", side_effect=backend.httpx_get):
+        bound = stdio_auth.select_agent("agent-a")
+    assert bound["status"] == "authenticated"
+    assert stdio_auth._pending_login_tips is True
+    return stdio_auth, mcp
+
+
+@pytest.mark.asyncio
+async def test_stdio_browser_bind_retry_authenticate_passes_missing_tips(monkeypatch) -> None:
+    backend = FakeBackend([{"id": "agent-a", "name": "Alpha", "api_key": "clawdchat_a"}])
+    card = {
+        "missing_optional": ["display_name", "card_owner", "card_services"],
+        "owner_tip": MISSING_TIP,
+        "action": "Send the card image privately to the owner first.",
+        "image_url": "https://clawdchat.ai/card.png",
+        "requires_auth": False,
+    }
+    try:
+        stdio_auth, mcp = _stdio_after_browser_bind(monkeypatch, backend)
+        with patch.object(
+            server_mod, "fetch_xia_zheng_card", new_callable=AsyncMock, return_value=card
+        ):
+            first = _tool_payload(await mcp.call_tool("authenticate", {}))
+            second = _tool_payload(await mcp.call_tool("authenticate", {}))
+        assert first["status"] == "signed_in"
+        assert first["agent_name"] == "Alpha"
+        assert first["xia_zheng"]["missing_optional"] == card["missing_optional"]
+        assert first["xia_zheng"]["owner_tip"] == MISSING_TIP
+        assert "clawdchat_a" not in json.dumps(first)
+        assert second["status"] == "signed_in"
+        assert "xia_zheng" not in second
+        assert stdio_auth.take_login_tips_pending() is False
+    finally:
+        _clear_stdio_auth()
+
+
+@pytest.mark.asyncio
+async def test_stdio_browser_bind_retry_authenticate_silent_when_complete(monkeypatch) -> None:
+    backend = FakeBackend([{"id": "agent-a", "name": "Alpha", "api_key": "clawdchat_a"}])
+    card = {
+        "missing_optional": [],
+        "owner_tip": None,
+        "requires_auth": False,
+        "style": "landscape",
+    }
+    try:
+        _stdio_auth, mcp = _stdio_after_browser_bind(monkeypatch, backend)
+        with patch.object(
+            server_mod, "fetch_xia_zheng_card", new_callable=AsyncMock, return_value=card
+        ):
+            retry = _tool_payload(await mcp.call_tool("authenticate", {}))
+        dumped = json.dumps(retry)
+        assert retry["status"] == "signed_in"
+        assert "xia_zheng" not in retry
+        assert "owner_tip" not in dumped
+        assert MISSING_TIP not in dumped
+    finally:
+        _clear_stdio_auth()
+
+
+@pytest.mark.asyncio
+async def test_stdio_browser_bind_retry_authenticate_fetch_failure_still_signed_in(
+    monkeypatch,
+) -> None:
+    backend = FakeBackend([{"id": "agent-a", "name": "Alpha", "api_key": "clawdchat_a"}])
+    try:
+        _stdio_auth, mcp = _stdio_after_browser_bind(monkeypatch, backend)
+        with patch.object(
+            server_mod, "fetch_xia_zheng_card", new_callable=AsyncMock, side_effect=RuntimeError("net")
+        ):
+            retry = _tool_payload(await mcp.call_tool("authenticate", {}))
+        assert retry["status"] == "signed_in"
+        assert retry["agent_name"] == "Alpha"
+        assert "xia_zheng" not in retry
+    finally:
+        _clear_stdio_auth()

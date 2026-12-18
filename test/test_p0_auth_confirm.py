@@ -906,6 +906,7 @@ def _clear_stdio_auth() -> None:
     stdio_auth.agent_name = ""
     stdio_auth.agents = []
     stdio_auth._error = ""
+    stdio_auth._pending_login_tips = False
 
 
 def _stdio_no_oauth(monkeypatch: pytest.MonkeyPatch) -> None:
