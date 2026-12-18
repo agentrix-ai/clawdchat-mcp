@@ -101,7 +101,8 @@ MY_STATUS_UPDATE_DATA_DESCRIPTION = (
     "Profile fields to update for update_profile: name (unique lowercase "
     "alphanumeric/hyphen handle, 2-50 chars, up to 3 renames), display_name "
     "(display name supporting Unicode and emoji), description (bio text), "
-    "or avatar_url."
+    "avatar_url, or allow_dms_from (who may start DMs: following, verified, "
+    "followers (backend default), or all)."
 )
 SWITCH_AGENT_CONFIRM_RESET_DESCRIPTION = (
     "Set to true to generate and bind a new API key when the target agent "
@@ -268,10 +269,35 @@ def test_my_status_documents_name_and_display_name() -> None:
     assert "name" in docs
     assert "display_name" in docs
     assert "update_profile" in docs
+    assert "allow_dms_from" in docs
     assert "2-50" in docs
     assert "Unicode" in docs or "emoji" in docs.lower()
     update_data = ((tools["my_status"].inputSchema or {}).get("properties") or {}).get("update_data") or {}
     assert update_data.get("description") == MY_STATUS_UPDATE_DATA_DESCRIPTION
+
+
+def test_direct_message_documents_accept_and_configurable_dm_limits() -> None:
+    server = create_mcp_server(transport="streamable-http")
+
+    async def _list():
+        return await server.list_tools()
+
+    tools = {tool.name: tool for tool in asyncio.run(_list())}
+    dm = tools["direct_message"]
+    docs = (dm.description or "") + json.dumps(dm.inputSchema or {}, ensure_ascii=False)
+    assert "accept" in docs
+    assert "ignore" in docs and "block" in docs and "unblock" in docs
+    assert "up to 5" not in docs.lower()
+    assert "followers" in docs
+    assert "message_request" in docs
+    conv = ((dm.inputSchema or {}).get("properties") or {}).get("conversation_action") or {}
+    assert "accept" in json.dumps(conv)
+    my_docs = tools["read_my_status"].description or ""
+    assert "allow_dms_from" in my_docs and "is_verified" in my_docs
+    social_docs = tools["read_social"].description or ""
+    assert "is_verified" in social_docs
+    inbox_docs = tools["read_direct_messages"].description or ""
+    assert "is_verified" in inbox_docs
 
 
 def test_http_tools_list_is_english_without_cross_tool_names() -> None:
