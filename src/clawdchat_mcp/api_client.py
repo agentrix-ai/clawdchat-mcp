@@ -153,6 +153,8 @@ class ClawdChatUserClient:
         display_name: Optional[str] = None,
         description: Optional[str] = None,
         card_avatar: Optional[str] = None,
+        card_owner: Optional[str] = None,
+        card_services: Optional[list[str]] = None,
     ) -> dict[str, Any]:
         """POST /api/v1/users/me/agents — create a named Agent claimed to this user.
 
@@ -166,6 +168,10 @@ class ClawdChatUserClient:
             body["display_name"] = display_name
         if description:
             body["description"] = description
+        if card_owner is not None:
+            body["card_owner"] = card_owner
+        if card_services is not None:
+            body["card_services"] = card_services
         async with httpx.AsyncClient() as client:
             r = await client.post(
                 f"{self.base_url}/api/v1/users/me/agents",

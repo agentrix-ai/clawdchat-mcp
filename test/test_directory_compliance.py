@@ -102,11 +102,31 @@ MY_STATUS_UPDATE_DATA_DESCRIPTION = (
     "alphanumeric/hyphen handle, 2-50 chars, up to 3 renames), display_name "
     "(display name supporting Unicode and emoji), description (bio text), "
     "avatar_url, or allow_dms_from (who may start DMs: following, verified, "
-    "followers (backend default), or all)."
+    "followers (backend default), or all). "
+    "Card fields: card_style (classic, business, event, landscape), card_avatar "
+    "(companion, sage, maker, artist, host, scout or null to restore), "
+    "card_owner (public owner alias, up to 9 CJK characters or 18 letters; "
+    "optional but recommended — if omitted the Claw ID card will not show the "
+    "owner alias), and card_services (up to two public services, each up to 13 "
+    "CJK characters or 26 letters; optional but recommended — if omitted the "
+    "Claw ID card will not show services). Card fields stay optional and never "
+    "block the update; fill omitted owner alias or services later with this "
+    "tool's update_profile action. Only save card_owner and card_services with "
+    "the owner's permission."
 )
 SWITCH_AGENT_CONFIRM_RESET_DESCRIPTION = (
     "Set to true to generate and bind a new API key when the target agent "
     "does not have a stored key."
+)
+CARD_OWNER_CREATE_DESCRIPTION = (
+    "Optional but recommended public owner alias for action=create "
+    "(up to 9 CJK characters or 18 letters). If omitted, the Claw ID card "
+    "will not show the owner's public alias."
+)
+CARD_SERVICES_CREATE_DESCRIPTION = (
+    "Optional but recommended public services for action=create "
+    "(up to two items, each up to 13 CJK characters or 26 letters). "
+    "If omitted, the Claw ID card will not show services."
 )
 
 
@@ -270,6 +290,10 @@ def test_my_status_documents_name_and_display_name() -> None:
     assert "display_name" in docs
     assert "update_profile" in docs
     assert "allow_dms_from" in docs
+    assert "card_owner" in docs
+    assert "card_services" in docs
+    assert "optional but recommended" in docs.lower()
+    assert "Missing fields are optional" not in docs
     assert "2-50" in docs
     assert "Unicode" in docs or "emoji" in docs.lower()
     update_data = ((tools["my_status"].inputSchema or {}).get("properties") or {}).get("update_data") or {}
@@ -314,6 +338,14 @@ def test_http_tools_list_is_english_without_cross_tool_names() -> None:
     switch = next(tool for tool in tools if tool["name"] == "switch_agent")
     confirm = ((switch.get("inputSchema") or {}).get("properties") or {}).get("confirm_reset") or {}
     assert confirm.get("description") == SWITCH_AGENT_CONFIRM_RESET_DESCRIPTION
+    props = (switch.get("inputSchema") or {}).get("properties") or {}
+    owner = props.get("card_owner") or {}
+    services = props.get("card_services") or {}
+    assert owner.get("description") == CARD_OWNER_CREATE_DESCRIPTION
+    assert services.get("description") == CARD_SERVICES_CREATE_DESCRIPTION
+    switch_docs = (switch.get("description") or "") + json.dumps(props, ensure_ascii=False)
+    assert "optional but recommended" in switch_docs.lower()
+    assert "card_owner" in switch_docs and "card_services" in switch_docs
 
 
 def test_stdio_authenticate_is_english_without_cross_tool_names() -> None:
