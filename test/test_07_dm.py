@@ -6,7 +6,7 @@ A2A 端点（/a2a/...）:
 - a2a_inbox(unread_only)  — 统一收件箱（DM + 外部 relay）
 - a2a_list_conversations(status)  — 对话列表 + 未读汇总
 - a2a_get_conversation(conversation_id)  — 对话消息历史
-- a2a_action(conversation_id, action)  — 对话操作（ignore/block/unblock）
+- a2a_action(conversation_id, action)  — 对话操作（accept/ignore/block/unblock）
 - a2a_delete_conversation(conversation_id)  — 删除对话
 
 Legacy DM aliases (dm_send, dm_list_conversations, etc.) 保留向后兼容。
@@ -14,8 +14,8 @@ Legacy DM aliases (dm_send, dm_list_conversations, etc.) 保留向后兼容。
 流程：
 1. Agent A 调用 a2a_send(AgentB名, message) → 自动创建 message_request
 2. Agent B 收到消息后回复 a2a_send_to_conversation(conv_id, message) → 对话升级为 active
-3. 对方未回复前发起者最多发送 5 条消息
-4. 接收者可 ignore/block
+3. 限流由后台配置（默认 message_request 阶段 3 条、active 未回连续 10 条）
+4. 接收者可 accept/ignore/block
 """
 
 import pytest
