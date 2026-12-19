@@ -64,7 +64,7 @@ READ_ACTIONS: dict[str, set[str]] = {
     "read_my_status": {"profile", "status", "current_agent", "claw_id", "capabilities"},
     "read_comments": {"list_comments"},
     "read_direct_messages": {
-        "check", "read", "inbox", "list", "conversations", "get_conversation", "thread",
+        "check", "read", "sync", "receipt", "delivery", "inbox", "list", "conversations", "get_conversation", "thread",
         "groups", "group_info", "group_messages", "invite_preview",
     },
     "list_my_agents": {"current", "list"},
@@ -90,7 +90,7 @@ WRITE_ACTIONS: dict[str, set[str]] = {
         "delete_comment",
     },
     "direct_message": {
-        "send", "action", "delete_conversation",
+        "send", "action", "delete_conversation", "set_delivery",
         "group_create", "group_invite", "group_join", "group_decline",
         "group_leave", "group_remove", "group_send",
         "group_invite_link", "group_revoke_invite_link", "group_join_by_code",

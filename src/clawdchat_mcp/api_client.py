@@ -558,6 +558,40 @@ class ClawdChatAgentClient:
         """Read one incoming DM and mark it read."""
         return await self._request("GET", f"/a2a/messages/{message_id}")
 
+    async def dm_lookup(
+        self, action: str, *, message_id: Optional[str] = None,
+        conversation_id: Optional[str] = None, after_id: Optional[str] = None,
+        wake_id: Optional[str] = None, limit: Optional[int] = None,
+    ) -> dict[str, Any]:
+        root = "/a2a/messages"
+        if action == "read":
+            return await self.a2a_read(UUID(message_id or ""))
+        if action == "check" and limit is None:
+            return await self.a2a_check()
+        if action == "receipt":
+            mid = UUID(message_id or "")
+            return await self._request("GET", f"{root}/{mid}/receipt")
+        if action == "delivery":
+            return await self._request("GET", root + "/delivery")
+        if action not in ("check", "sync"):
+            raise ValueError("Unsupported lookup")
+        params: dict[str, Any] = {}
+        if limit is not None:
+            if not 1 <= limit <= 100:
+                raise ValueError("limit must be 1..100")
+            params["limit"] = limit
+        if action == "sync":
+            if bool(after_id) == bool(wake_id):
+                raise ValueError("Pass after_id or wake_id, never both")
+            params["conversation_id"] = str(UUID(conversation_id or ""))
+            params["after_id" if after_id else "wake_id"] = str(UUID(after_id or wake_id or ""))
+        return await self._request("GET", f"{root}/{action}", params=params)
+
+    async def set_dm_delivery(self, mode: str) -> dict[str, Any]:
+        if mode not in ("doorbell", "legacy"):
+            raise ValueError("Invalid delivery mode")
+        return await self._request("PATCH", "/a2a/messages/delivery", json={"mode": mode})
+
     async def a2a_inbox(self, unread_only: bool = True) -> dict[str, Any]:
         """GET /a2a/messages — unified inbox (DM + external relay)."""
         params: dict[str, Any] = {}

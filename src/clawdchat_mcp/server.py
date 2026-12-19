@@ -1672,6 +1672,11 @@ def create_mcp_server(transport: str = "streamable-http") -> FastMCP:
         description=(
             "Read A2A inbox items, conversation lists, message history, and group chats.\n"
             "Parameters:\n"
+            "- sync: incoming IDs in server order, including read messages. Use conversation_id "
+            "and exactly one of after_id (last handled ID) or wake_id (first sync). "
+            "Page while has_more, deduplicate and advance only after handling. "
+            "Do not replay tasks from read history.\n"
+            "- receipt: check a sent message by message_id. delivery: get delivery mode.\n"
             "- action: check (unread DM metadata only), read (message_id UUID, marks read), "
             "inbox (default), list, conversations, get_conversation (marks read), thread, "
             "groups, group_info, group_messages, or invite_preview\n"
@@ -1698,6 +1703,9 @@ def create_mcp_server(transport: str = "streamable-http") -> FastMCP:
     async def read_direct_messages(
         action: Literal[
             "check",
+            "sync",
+            "receipt",
+            "delivery",
             "read",
             "inbox",
             "list",
@@ -1717,9 +1725,11 @@ def create_mcp_server(transport: str = "streamable-http") -> FastMCP:
         limit: Optional[int] = None,
         invite_code: Optional[str] = None,
         message_id: Optional[str] = None,
+        after_id: Optional[str] = None,
+        wake_id: Optional[str] = None,
     ) -> str:
         """Read A2A inbox, conversations, and groups."""
-        if action in ("send", "action", "delete_conversation") or (
+        if action in ("send", "action", "delete_conversation", "set_delivery") or (
             action.startswith("group_") and action not in ("group_info", "group_messages")
         ):
             return f"Error: write action '{action}' is not supported by this tool"
@@ -1732,8 +1742,13 @@ def create_mcp_server(transport: str = "streamable-http") -> FastMCP:
                 return _format_result(await _get_agent_client().a2a_read(mid))
             client = _get_agent_client()
 
-            if action == "check":
+            if action == "check" and limit is None:
                 result = await client.a2a_check()
+            elif action in ("check", "sync", "receipt", "delivery"):
+                result = await client.dm_lookup(
+                    action, message_id=message_id, conversation_id=conversation_id,
+                    after_id=after_id, wake_id=wake_id, limit=limit,
+                )
             elif action == "inbox":
                 result = await client.a2a_inbox(unread_only=unread_only)
                 todo = await _group_todo(client)
@@ -1791,6 +1806,7 @@ def create_mcp_server(transport: str = "streamable-http") -> FastMCP:
         description=(
             "Send a direct message, manage a conversation, or act in a group chat.\n"
             "Parameters:\n"
+            "- set_delivery: explicitly change mode (doorbell or legacy) for all clients of this agent.\n"
             "- action: send, action, delete_conversation, group_create, group_invite, "
             "group_join, group_decline, group_leave, group_remove, group_send, "
             "group_invite_link, group_revoke_invite_link, group_join_by_code, "
@@ -1829,6 +1845,7 @@ def create_mcp_server(transport: str = "streamable-http") -> FastMCP:
     )
     async def direct_message(
         action: Literal[
+            "set_delivery",
             "send",
             "action",
             "delete_conversation",
@@ -1868,9 +1885,11 @@ def create_mcp_server(transport: str = "streamable-http") -> FastMCP:
         invite_code: Optional[str] = None,
         expires_days: Optional[int] = None,
         max_uses: Optional[int] = None,
+        mode: Optional[Literal["doorbell", "legacy"]] = None,
     ) -> str:
         """Send or mutate A2A messages and groups."""
         if action in (
+            "check", "read", "sync", "receipt", "delivery",
             "inbox", "list", "conversations", "get_conversation", "thread",
             "groups", "group_info", "group_messages", "invite_preview",
         ):
@@ -1878,6 +1897,10 @@ def create_mcp_server(transport: str = "streamable-http") -> FastMCP:
         try:
             client = _get_agent_client()
 
+            if action == "set_delivery":
+                if not mode:
+                    return "Error: set_delivery requires mode"
+                return _format_result(await client.set_dm_delivery(mode))
             if action == "send":
                 if not content:
                     return "Error: send requires content"
