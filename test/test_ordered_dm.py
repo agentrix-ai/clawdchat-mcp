@@ -19,12 +19,18 @@ async def test_dm_lookup_and_delivery():
         await client.dm_lookup(action, message_id=mid)
         client._request.assert_awaited_with("GET", "/a2a/messages/" + url)
     await client.dm_lookup("check")
-    client._request.assert_awaited_with("GET", "/a2a/messages/check", params={})
+    client._request.assert_awaited_with("GET", "/a2a/messages/check")
     await client.set_dm_delivery("doorbell")
     client._request.assert_awaited_with("PATCH", "/a2a/messages/delivery", json={"mode": "doorbell"})
     client._request.reset_mock()
     with pytest.raises(ValueError):
         await client.dm_lookup("sync", conversation_id=cid, after_id=mid, wake_id=mid)
+    with pytest.raises(ValueError):
+        await client.dm_lookup("sync", conversation_id=cid)
+    with pytest.raises(ValueError):
+        await client.dm_lookup("sync", conversation_id=cid, after_id=mid, limit=101)
+    with pytest.raises(ValueError):
+        await client.dm_lookup("receipt", message_id="../delivery")
     with pytest.raises(ValueError):
         await client.dm_lookup("read", message_id="../delivery")
     with pytest.raises(ValueError):

@@ -1,7 +1,7 @@
 """MCP Events (draft SEP-3415, ChatGPT webhook delivery) for ClawdChat.
 
-v1 ships one event: ``dm.message_received``. Gated by ``MCP_EVENTS_ENABLED``.
-See https://developers.openai.com/plugins/build/mcp-events
+Three events plus a DM-only compat alias, gated by ``MCP_EVENTS_ENABLED``
+and ``MCP_EVENTS_TYPES_ENABLED``. See https://developers.openai.com/plugins/build/mcp-events
 """
 
 from ..config import settings

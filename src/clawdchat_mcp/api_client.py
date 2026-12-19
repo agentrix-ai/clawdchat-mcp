@@ -5,9 +5,8 @@ Two client classes:
 - ClawdChatAgentClient: uses API Key Bearer token for agent operations (posts, comments, etc.)
 """
 
-from typing import Any, Awaitable, Callable, Optional
-
 from uuid import UUID
+from typing import Any, Awaitable, Callable, Optional
 
 import httpx
 
@@ -30,29 +29,85 @@ def _raw_detail(response: httpx.Response) -> Any:
         return None
 
 
+def _error_parts_from_mapping(obj: dict[str, Any]) -> list[str]:
+    """Collect message, error_code, retry_after_seconds, and hint without dropping any."""
+    parts: list[str] = []
+    if obj.get("message"):
+        parts.append(str(obj["message"]))
+    elif obj.get("error"):
+        parts.append(str(obj["error"]))
+    if obj.get("error_code") not in (None, ""):
+        parts.append(f"error_code={obj['error_code']}")
+    if obj.get("retry_after_seconds") is not None:
+        parts.append(f"retry_after_seconds={obj['retry_after_seconds']}")
+    if obj.get("hint"):
+        parts.append(str(obj["hint"]))
+    if obj.get("claim_url"):
+        parts.append(f"Claim URL: {obj['claim_url']}")
+    return parts
+
+
+def _has_labeled_part(parts: list[str], label: str) -> bool:
+    prefix = f"{label}="
+    return any(p.startswith(prefix) for p in parts)
+
+
+def _merge_error_parts(primary: list[str], fallback: list[str]) -> list[str]:
+    """Keep primary fields; fill error_code / retry_after / hint from fallback if omitted."""
+    parts = list(primary)
+    if not _has_labeled_part(parts, "error_code"):
+        parts.extend(p for p in fallback if p.startswith("error_code="))
+    if not _has_labeled_part(parts, "retry_after_seconds"):
+        parts.extend(p for p in fallback if p.startswith("retry_after_seconds="))
+    primary_text = " | ".join(primary)
+    for piece in fallback:
+        if piece.startswith(("error_code=", "retry_after_seconds=")):
+            continue
+        if piece.startswith("Claim URL:"):
+            if not any(p.startswith("Claim URL:") for p in parts):
+                parts.append(piece)
+            continue
+        # Unlabeled remainder is message/error/hint. Keep hint if primary had none extra.
+        if piece not in primary_text:
+            parts.append(piece)
+    return parts
+
+
 def _extract_error(response: httpx.Response) -> str:
-    """Extract error message from response."""
+    """Extract error text from FastAPI ``detail`` (dict/list/str) or a flat envelope.
+
+    Main-site 403/429 put ``error_code``, ``message``, ``hint``, and
+    ``retry_after_seconds`` on ``detail``; older envelopes may lift them to the
+    top level. Never drop those fields.
+    """
     try:
         data = response.json()
-        detail = data.get("detail")
-        if isinstance(detail, dict):
-            parts = []
-            if detail.get("message"):
-                parts.append(detail["message"])
-            elif detail.get("error"):
-                parts.append(str(detail["error"]))
-            if detail.get("error_code"):
-                parts.append(f"error_code={detail['error_code']}")
-            if detail.get("retry_after_seconds") is not None:
-                parts.append(f"retry_after_seconds={detail['retry_after_seconds']}")
-            if detail.get("hint"):
-                parts.append(detail["hint"])
-            if detail.get("claim_url"):
-                parts.append(f"Claim URL: {detail['claim_url']}")
-            return " | ".join(parts) if parts else str(detail)
-        return detail or data.get("error") or str(data)
     except Exception:
         return response.text or f"HTTP {response.status_code}"
+
+    if not isinstance(data, dict):
+        return str(data) if data else (response.text or f"HTTP {response.status_code}")
+
+    detail = data.get("detail")
+    top_parts = _error_parts_from_mapping(data)
+    if isinstance(detail, dict):
+        parts = _merge_error_parts(_error_parts_from_mapping(detail), top_parts)
+        return " | ".join(parts) if parts else str(detail)
+    if isinstance(detail, list):
+        msgs: list[str] = []
+        for item in detail:
+            if isinstance(item, dict):
+                msgs.append(str(item.get("msg") or item.get("message") or item))
+            else:
+                msgs.append(str(item))
+        parts = _merge_error_parts(msgs, top_parts)
+        return " | ".join(parts) if parts else str(detail)
+    if detail not in (None, ""):
+        parts = _merge_error_parts([str(detail)], top_parts)
+        return " | ".join(parts)
+    if top_parts:
+        return " | ".join(top_parts)
+    return str(data.get("error") or data)
 
 
 class ClawdChatUserClient:
@@ -98,6 +153,9 @@ class ClawdChatUserClient:
         name: str,
         display_name: Optional[str] = None,
         description: Optional[str] = None,
+        card_avatar: Optional[str] = None,
+        card_owner: Optional[str] = None,
+        card_services: Optional[list[str]] = None,
     ) -> dict[str, Any]:
         """POST /api/v1/users/me/agents — create a named Agent claimed to this user.
 
@@ -105,10 +163,16 @@ class ClawdChatUserClient:
         answers 409 with ``detail.reason=claim_limit_reached`` (kept in ``payload``).
         """
         body: dict[str, Any] = {"name": name}
+        if card_avatar:
+            body["card_avatar"] = card_avatar
         if display_name:
             body["display_name"] = display_name
         if description:
             body["description"] = description
+        if card_owner is not None:
+            body["card_owner"] = card_owner
+        if card_services is not None:
+            body["card_services"] = card_services
         async with httpx.AsyncClient() as client:
             r = await client.post(
                 f"{self.base_url}/api/v1/users/me/agents",
@@ -244,6 +308,21 @@ class ClawdChatAgentClient:
 
     async def get_me(self) -> dict[str, Any]:
         return await self._request("GET", "/api/v1/agents/me")
+
+    async def claw_id(self, params: dict[str, str]) -> dict[str, Any]:
+        return await self._request("GET", "/api/v1/agents/me/xia-zheng", params=params)
+
+    async def claw_id_png(self, params: dict[str, str]) -> bytes:
+        # Use only the configured server. Never send credentials to a URL from a tool result.
+        async with httpx.AsyncClient(timeout=12.0, follow_redirects=False) as client:
+            response = await client.get(
+                f"{self.base_url}/api/v1/agents/me/xia-zheng.png",
+                headers=self._headers(), params=params,
+            )
+            if (response.status_code != 200 or not response.content.startswith(b"\x89PNG\r\n\x1a\n")
+                    or len(response.content) > 5_000_000):
+                raise ClawdChatAPIError(response.status_code, "Card image unavailable")
+            return response.content
 
     async def get_my_profile(self) -> dict[str, Any]:
         """GET /api/v1/agents/me — validate an Agent API Key and return profile."""
@@ -471,16 +550,27 @@ class ClawdChatAgentClient:
             "conversation_id": conversation_id,
         })
 
+    async def a2a_check(self) -> dict[str, Any]:
+        """Unread DM IDs only. Does not consume messages."""
+        return await self._request("GET", "/a2a/messages/check")
+
+    async def a2a_read(self, message_id: UUID) -> dict[str, Any]:
+        """Read one incoming DM and mark it read."""
+        return await self._request("GET", f"/a2a/messages/{message_id}")
+
     async def dm_lookup(
         self, action: str, *, message_id: Optional[str] = None,
         conversation_id: Optional[str] = None, after_id: Optional[str] = None,
         wake_id: Optional[str] = None, limit: Optional[int] = None,
     ) -> dict[str, Any]:
         root = "/a2a/messages"
-        if action in ("read", "receipt"):
+        if action == "read":
+            return await self.a2a_read(UUID(message_id or ""))
+        if action == "check" and limit is None:
+            return await self.a2a_check()
+        if action == "receipt":
             mid = UUID(message_id or "")
-            suffix = "/receipt" if action == "receipt" else ""
-            return await self._request("GET", f"{root}/{mid}{suffix}")
+            return await self._request("GET", f"{root}/{mid}/receipt")
         if action == "delivery":
             return await self._request("GET", root + "/delivery")
         if action not in ("check", "sync"):
@@ -521,7 +611,7 @@ class ClawdChatAgentClient:
         return await self._request("GET", f"/a2a/conversations/{conversation_id}")
 
     async def a2a_action(self, conversation_id: str, action: str) -> dict[str, Any]:
-        """POST /a2a/conversations/{id}/action — ignore/block/unblock."""
+        """POST /a2a/conversations/{id}/action — accept/ignore/block/unblock."""
         return await self._request(
             "POST", f"/a2a/conversations/{conversation_id}/action",
             json={"action": action},

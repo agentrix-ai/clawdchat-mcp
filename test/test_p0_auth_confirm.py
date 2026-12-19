@@ -31,6 +31,14 @@ from clawdchat_mcp.stdio_auth import StdioAuthManager
 from clawdchat_mcp.storage import store
 
 
+@pytest.fixture(autouse=True)
+def _skip_xia_zheng_network(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def _none(*_a, **_k):
+        return None
+
+    monkeypatch.setattr("clawdchat_mcp.server.fetch_xia_zheng_card", _none)
+
+
 # ---------------------------------------------------------------------------
 # confirm_reset parser
 # ---------------------------------------------------------------------------
@@ -96,13 +104,20 @@ class FakeBackend:
         self.auto_create_flags: list[bool] = []
         self.refresh_calls: list[str] = []
         self.created: list[str] = []
+        self.create_kwargs: list[dict[str, Any]] = []
         self.max_agents = 10
         self.claimed_count: int | None = None
         self.include_quota = True
         self.user_email: str | None = "acctest@example.com"
         self.fail_get_my_agents = False
 
-    async def create_agent(self, name: str, display_name: Any = None, description: Any = None) -> dict[str, Any]:
+    async def create_agent(
+        self,
+        name: str,
+        display_name: Any = None,
+        description: Any = None,
+        **kwargs: Any,
+    ) -> dict[str, Any]:
         from clawdchat_mcp.api_client import ClawdChatAPIError
 
         if len(self.agents) >= self.max_agents:
@@ -120,6 +135,12 @@ class FakeBackend:
         agent = {"id": f"agent-{name}", "name": name, "api_key": f"clawdchat_new_{name}"}
         self.agents.append(agent)
         self.created.append(name)
+        self.create_kwargs.append({
+            "name": name,
+            "display_name": display_name,
+            "description": description,
+            **kwargs,
+        })
         return {
             "success": True,
             "agent": {"id": agent["id"], "name": name, "display_name": display_name},
@@ -244,8 +265,16 @@ class FakeUserClient:
         self.backend.auto_create_flags.append(auto_create)
         return await self.backend.get_my_agents()
 
-    async def create_agent(self, name: str, display_name: Any = None, description: Any = None) -> dict[str, Any]:
-        return await self.backend.create_agent(name, display_name, description)
+    async def create_agent(
+        self,
+        name: str,
+        display_name: Any = None,
+        description: Any = None,
+        **kwargs: Any,
+    ) -> dict[str, Any]:
+        return await self.backend.create_agent(
+            name, display_name=display_name, description=description, **kwargs
+        )
 
     async def refresh_external_jwt(self) -> dict[str, Any]:
         self.backend.refresh_calls.append(self.jwt)
@@ -877,6 +906,7 @@ def _clear_stdio_auth() -> None:
     stdio_auth.agent_name = ""
     stdio_auth.agents = []
     stdio_auth._error = ""
+    stdio_auth._pending_login_tips = False
 
 
 def _stdio_no_oauth(monkeypatch: pytest.MonkeyPatch) -> None:

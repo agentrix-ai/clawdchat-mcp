@@ -9,14 +9,23 @@ from __future__ import annotations
 import json
 import logging
 import time
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from typing import Any, Optional
+from typing import Any, Awaitable, Callable, Optional
 
-from ..config import settings
+from ..config import parse_instance_names, settings
 from . import registry, safety
 from .delivery import PostFn, VerificationError, verify_callback
 from .signing import InvalidSecret, decode_secret
-from .store import ROTATION_WINDOW_SECONDS, Subscription, SubscriptionStore, subscription_id
+from .store import (
+    ROTATION_WINDOW_SECONDS,
+    Subscription,
+    SubscriptionStore,
+    _should_clear_stale,
+    event_instance_prefix,
+    normalize_callback_url,
+    subscription_id,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -32,9 +41,17 @@ class RpcError(Exception):
         super().__init__(message)
 
 
+UpdateMeFn = Callable[[str, dict[str, Any]], Awaitable[Any]]
+
+SUBSCRIBE_RESULT_KEYS = frozenset({"id", "refreshBefore", "cursor", "truncated", "_meta"})
+
+
+@dataclass
 class Principal:
-    def __init__(self, agent_id: str, agent_name: str, client_id: str):
-        self.agent_id, self.agent_name, self.client_id = agent_id, agent_name, client_id
+    agent_id: str
+    agent_name: str
+    client_id: str
+    agent_api_key: str = field(default="", repr=False)
 
 
 def principal_active(token_store: Any, agent_id: str, client_id: str) -> bool:
@@ -61,14 +78,20 @@ def _iso(ts: float) -> str:
     return datetime.fromtimestamp(ts, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def _parse_common(params: Any, *, need_secret: bool) -> tuple[str, dict, str, Optional[str]]:
+def _parse_common(
+    params: Any, *, need_secret: bool, allow_disabled: bool = False
+) -> tuple[str, dict, str, Optional[str]]:
     if not isinstance(params, dict):
         raise RpcError(INVALID_PARAMS, "params must be an object")
     name = params.get("name")
-    if name not in registry.EVENTS:
+    if not registry.is_registered(name):
         raise RpcError(INVALID_PARAMS, f"unknown event: {name}")
+    if not allow_disabled and not registry.is_enabled(name):
+        raise RpcError(INVALID_PARAMS, f"disabled event: {name}")
     try:
-        arguments = registry.normalize_arguments(name, params.get("arguments"))
+        arguments = registry.normalize_arguments(
+            name, params.get("arguments"), allow_disabled=allow_disabled
+        )
     except registry.InvalidArguments as exc:
         raise RpcError(INVALID_PARAMS, str(exc))
     delivery = params.get("delivery")
@@ -92,6 +115,147 @@ def _parse_common(params: Any, *, need_secret: bool) -> tuple[str, dict, str, Op
     return name, arguments, url, secret
 
 
+def single_active_prefixes(store_prefix: str) -> list[str]:
+    """This store's prefix, this instance name, then configured peers (deduped)."""
+    prefixes = [store_prefix]
+    seen = {store_prefix}
+    names = [settings.mcp_events_instance, *parse_instance_names(settings.mcp_events_peer_instances)]
+    for name in names:
+        name = (name or "").strip()
+        if not name:
+            continue
+        prefix = event_instance_prefix(name)
+        if prefix not in seen:
+            seen.add(prefix)
+            prefixes.append(prefix)
+    return prefixes
+
+
+async def _assert_within_sub_limit(
+    store: SubscriptionStore,
+    principal: Principal,
+    *,
+    name: str,
+    url: str,
+    sid: str,
+) -> None:
+    max_n = int(settings.mcp_events_max_subs_per_agent)
+    if max_n <= 0:
+        return
+    subs = await store.for_agent(principal.agent_id)
+    if any(sub.id == sid for sub in subs):
+        return  # renew
+    keep_url = normalize_callback_url(url)
+    remaining = 1  # the new / renewed row
+    for sub in subs:
+        if sub.id == sid:
+            continue
+        if settings.mcp_events_single_active_enabled and _should_clear_stale(
+            {
+                "agent_id": sub.agent_id,
+                "client_id": sub.client_id,
+                "name": sub.name,
+                "url": sub.url,
+            },
+            agent_id=principal.agent_id,
+            keep_url=keep_url,
+            event_name=name,
+            client_id=principal.client_id,
+        ):
+            continue
+        remaining += 1
+    if remaining > max_n:
+        raise RpcError(INVALID_PARAMS, "subscription limit exceeded")
+
+
+async def _clear_stale_subscriptions(
+    store: SubscriptionStore,
+    principal: Principal,
+    *,
+    keep_url: str,
+    event_name: str,
+    keep_sid: str,
+) -> int:
+    extra = [p for p in single_active_prefixes(store.prefix) if p != store.prefix]
+    try:
+        return await store.clear_stale_subscriptions(
+            principal.agent_id,
+            keep_url=keep_url,
+            event_name=event_name,
+            client_id=principal.client_id,
+            keep_sid=keep_sid,
+            extra_prefixes=extra,
+        )
+    except Exception as exc:
+        logger.warning(
+            "MCP events clear other callbacks failed agent=%s error=%s",
+            principal.agent_name,
+            type(exc).__name__,
+        )
+        return 0
+
+
+async def _clear_legacy_webhook(
+    principal: Principal,
+    *,
+    update_me: Optional[UpdateMeFn] = None,
+) -> bool:
+    key = (principal.agent_api_key or "").strip()
+    if not key:
+        logger.warning(
+            "MCP events legacy webhook skip agent=%s reason=missing_agent_api_key",
+            principal.agent_name,
+        )
+        return False
+    try:
+        if update_me is None:
+            from ..api_client import ClawdChatAgentClient
+
+            await ClawdChatAgentClient(settings.clawdchat_api_url, key).update_me(
+                {"webhook_url": None}
+            )
+        else:
+            await update_me(key, {"webhook_url": None})
+        return True
+    except Exception as exc:
+        status = getattr(exc, "status_code", None)
+        if status is not None:
+            logger.warning(
+                "MCP events legacy webhook clear failed agent=%s error=%s status=%s",
+                principal.agent_name,
+                type(exc).__name__,
+                status,
+            )
+        else:
+            logger.warning(
+                "MCP events legacy webhook clear failed agent=%s error=%s",
+                principal.agent_name,
+                type(exc).__name__,
+            )
+        return False
+
+
+def _subscribe_result(
+    sid: str,
+    expires_at: float,
+    *,
+    cleared_subscriptions: int,
+    cleared_legacy_webhook: bool,
+) -> dict:
+    # Standard events/subscribe fields stay top-level. Cleanup stats go in MCP Result `_meta`
+    # (mcp.types.Result) so strict clients that reject unknown top-level keys still parse.
+    return {
+        "id": sid,
+        "refreshBefore": _iso(expires_at),
+        "cursor": None,
+        "truncated": False,
+        "_meta": {
+            "cleared_subscriptions": cleared_subscriptions,
+            "cleared_legacy_webhook": cleared_legacy_webhook,
+        },
+    }
+
+
 async def handle(
     method: str,
     params: Any,
@@ -99,6 +263,7 @@ async def handle(
     store: SubscriptionStore,
     *,
     post: Optional[PostFn] = None,
+    update_me: Optional[UpdateMeFn] = None,
 ) -> dict:
     if method == "events/list":
         return registry.list_events((params or {}).get("cursor") if isinstance(params, dict) else None)
@@ -107,6 +272,9 @@ async def handle(
         name, arguments, url, secret = _parse_common(params, need_secret=True)
         ttl_ms = grant_ttl_ms(params)
         sid = subscription_id(principal.agent_id, url, name, arguments)
+        await _assert_within_sub_limit(
+            store, principal, name=name, url=url, sid=sid
+        )
         now = time.time()
         existing = await store.get(sid)
         if not await store.is_verified(principal.agent_id, url):
@@ -136,14 +304,38 @@ async def handle(
             elif existing.prev_until > now:
                 sub.prev_secret_enc, sub.prev_until = existing.prev_secret_enc, existing.prev_until
         await store.put(sub)
+        cleared_subscriptions = 0
+        cleared_legacy_webhook = False
+        if settings.mcp_events_single_active_enabled:
+            cleared_subscriptions = await _clear_stale_subscriptions(
+                store,
+                principal,
+                keep_url=sub.url,
+                event_name=sub.name,
+                keep_sid=sub.id,
+            )
+            cleared_legacy_webhook = await _clear_legacy_webhook(principal, update_me=update_me)
         logger.info(
-            "MCP events subscribe sub=%s agent=%s renew=%s ttl_ms=%d",
-            sid, principal.agent_name, existing is not None, ttl_ms,
+            "MCP events subscribe sub=%s agent=%s renew=%s ttl_ms=%d "
+            "cleared_subscriptions=%s cleared_legacy_webhook=%s",
+            sid,
+            principal.agent_name,
+            existing is not None,
+            ttl_ms,
+            cleared_subscriptions,
+            cleared_legacy_webhook,
         )
-        return {"id": sid, "refreshBefore": _iso(sub.expires_at), "cursor": None, "truncated": False}
+        return _subscribe_result(
+            sid,
+            sub.expires_at,
+            cleared_subscriptions=cleared_subscriptions,
+            cleared_legacy_webhook=cleared_legacy_webhook,
+        )
 
     if method == "events/unsubscribe":
-        name, arguments, url, _ = _parse_common(params, need_secret=False)
+        name, arguments, url, _ = _parse_common(
+            params, need_secret=False, allow_disabled=True
+        )
         sid = subscription_id(principal.agent_id, url, name, arguments)
         await store.delete(sid, principal.agent_id)  # idempotent, scoped to caller
         logger.info("MCP events unsubscribe sub=%s agent=%s", sid, principal.agent_name)

@@ -24,6 +24,14 @@ from clawdchat_mcp.server import NO_AGENT_BOUND_MESSAGE, _get_agent_client, crea
 from clawdchat_mcp.storage import AccessTokenData, RefreshTokenData, TokenStore, store
 from clawdchat_mcp.user_jwt import jwt_expires_at, needs_renewal
 
+
+@pytest.fixture(autouse=True)
+def _skip_xia_zheng_network(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def _none(*_a, **_k):
+        return None
+
+    monkeypatch.setattr(server_mod, "fetch_xia_zheng_card", _none)
+
 from test_p0_auth_confirm import (  # noqa: E402  (shared fakes / helpers)
     FakeBackend,
     _patch_user_client,
@@ -168,6 +176,56 @@ def test_create_binds_new_agent(clean_store) -> None:
     assert backend.created == ["claude-neo"]
 
 
+def test_create_forwards_card_owner_and_services(clean_store) -> None:
+    backend = FakeBackend([])
+
+    async def calls(mcp, client_id, access, consent):
+        with _as(access, client_id):
+            created = _tool_payload(await mcp.call_tool(
+                "switch_agent",
+                {
+                    "action": "create",
+                    "name": "claw-card",
+                    "card_owner": "Ada",
+                    "card_services": ["code review", "research"],
+                },
+            ))
+            assert created.get("success") is True
+            assert created["agent_name"] == "claw-card"
+
+    _run_flow(backend, {"create_new": True}, calls)
+    assert backend.created == ["claw-card"]
+    assert backend.create_kwargs == [{
+        "name": "claw-card",
+        "display_name": None,
+        "description": None,
+        "card_avatar": None,
+        "card_owner": "Ada",
+        "card_services": ["code review", "research"],
+    }]
+
+
+def test_create_omits_card_fields_when_absent(clean_store) -> None:
+    backend = FakeBackend([])
+
+    async def calls(mcp, client_id, access, consent):
+        with _as(access, client_id):
+            created = _tool_payload(await mcp.call_tool(
+                "switch_agent", {"action": "create", "name": "plain-bot"}
+            ))
+            assert created.get("success") is True
+
+    _run_flow(backend, {"create_new": True}, calls)
+    assert backend.create_kwargs == [{
+        "name": "plain-bot",
+        "display_name": None,
+        "description": None,
+        "card_avatar": None,
+        "card_owner": None,
+        "card_services": None,
+    }]
+
+
 def test_create_at_limit_keeps_binding_and_lists_existing(clean_store) -> None:
     backend = FakeBackend([{"id": "agent-a", "name": "Alpha", "api_key": "clawdchat_a"}])
     backend.max_agents = 1
@@ -302,6 +360,7 @@ def test_switch_from_unbound_session(clean_store) -> None:
                 "switch_agent", {"action": "switch", "agent_id": "agent-a"}
             ))
             assert res.get("success") is True
+            assert "xia_zheng" not in res
             assert _get_agent_client().api_key == "clawdchat_a"
 
     _run_flow(backend, {"create_new": True}, calls)
@@ -425,3 +484,29 @@ def test_legacy_plaintext_tokens_still_load(tmp_path, monkeypatch) -> None:
     assert (tmp_path / "key").exists()  # generated once when no env key
     s._save_tokens()
     assert "clawdchat_plain" not in (tmp_path / "tokens.json").read_text()
+
+
+def test_create_includes_claw_id_without_key(clean_store):
+    backend = FakeBackend([])
+    original = backend.create_agent
+
+    async def create(*args, **kwargs):
+        result = await original(*args, **kwargs)
+        result["agent"]["xia_zheng"] = {"owner_tip": "Optional details", "style": "landscape"}
+        return result
+
+    backend.create_agent = create
+
+    async def calls(mcp, client_id, access, consent):
+        with _as(access, client_id), patch.object(
+            server_mod.ClawdChatAgentClient, "claw_id_png", return_value=b"image"
+        ):
+            result = await mcp.call_tool("switch_agent", {"action":"create", "name":"claw-test"})
+            assert result.content[0].type == "image"
+            assert "clawdchat_new_" not in str(result)
+            payload = json.loads(result.structuredContent["result"])
+            assert payload["success"] and payload["xia_zheng"]["style"] == "landscape"
+            assert "forwarded" in payload["message"]
+            assert store.get_access_token(access).create_grants == 0
+
+    _run_flow(backend, {"create_new":True}, calls)
