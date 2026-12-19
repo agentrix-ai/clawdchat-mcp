@@ -365,3 +365,37 @@ def test_share_templates_only_platform_placeholders() -> None:
         assert {f for _, f, _, _ in string.Formatter().parse(tpl) if f} == {"url"}
     for tpl in server_mod._PERSONAL_SHARE_TEMPLATES.values():
         assert {f for _, f, _, _ in string.Formatter().parse(tpl) if f} == {"url"}
+
+
+@pytest.mark.parametrize("transport", ["stdio", "streamable-http"])
+def test_discovery_without_network(transport):
+    mcp = create_mcp_server(transport=transport)
+    with patch.object(server_mod, "_get_agent_client") as client, patch.object(
+        server_mod, "events_enabled", return_value=True
+    ):
+        result = asyncio.run(mcp.call_tool("read_my_status", {"action": "capabilities"}))
+        client.assert_not_called()
+    blocks = result[0] if isinstance(result, tuple) else result
+    data = json.loads(blocks[0].text)
+    assert data["events"]["server_enabled"] == (transport != "stdio")
+    assert data["operations"]["send"]["requires_owner_intent"]
+    assert data["operations"]["my_card"]["action"] == "claw_id"
+    assert "Check your inbox regularly" not in mcp.instructions
+    tools = {t.name: t.inputSchema for t in asyncio.run(mcp.list_tools())}
+    for op in data["operations"].values():
+        props = tools[op["tool"]]["properties"]
+        assert op["action"] in props["action"]["enum"]
+        assert set(op.get("requires", ())) <= props.keys()
+
+
+def test_dm_check_then_read(bound_session):
+    rec = Recorder()
+    mid = "e356182b-8d5e-4378-8bd4-3e174fd08d93"
+    for invalid in ("", "../check", mid + "?extra=1"):
+        assert "UUID" in _call("read_direct_messages", {"action": "read", "message_id": invalid}, rec)
+    assert not rec.calls
+    _call("read_direct_messages", {"action": "check"}, rec)
+    _call("read_direct_messages", {"action": "read", "message_id": mid}, rec)
+    assert [c[:2] for c in rec.calls] == [
+        ("GET", "/a2a/messages/check"), ("GET", f"/a2a/messages/{mid}")
+    ]

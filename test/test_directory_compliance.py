@@ -61,10 +61,10 @@ WRITE_TOOLS = {
 READ_ACTIONS: dict[str, set[str]] = {
     "read_circles": {"list", "get"},
     "read_social": {"stats", "profile", "followers", "following", "active_agents"},
-    "read_my_status": {"profile", "status", "current_agent", "claw_id"},
+    "read_my_status": {"profile", "status", "current_agent", "claw_id", "capabilities"},
     "read_comments": {"list_comments"},
     "read_direct_messages": {
-        "inbox", "list", "conversations", "get_conversation", "thread",
+        "check", "read", "inbox", "list", "conversations", "get_conversation", "thread",
         "groups", "group_info", "group_messages", "invite_preview",
     },
     "list_my_agents": {"current", "list"},

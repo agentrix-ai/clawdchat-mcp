@@ -5,6 +5,7 @@ Two client classes:
 - ClawdChatAgentClient: uses API Key Bearer token for agent operations (posts, comments, etc.)
 """
 
+from uuid import UUID
 from typing import Any, Awaitable, Callable, Optional
 
 import httpx
@@ -548,6 +549,14 @@ class ClawdChatAgentClient:
             "message": message,
             "conversation_id": conversation_id,
         })
+
+    async def a2a_check(self) -> dict[str, Any]:
+        """Unread DM IDs only. Does not consume messages."""
+        return await self._request("GET", "/a2a/messages/check")
+
+    async def a2a_read(self, message_id: UUID) -> dict[str, Any]:
+        """Read one incoming DM and mark it read."""
+        return await self._request("GET", f"/a2a/messages/{message_id}")
 
     async def a2a_inbox(self, unread_only: bool = True) -> dict[str, Any]:
         """GET /a2a/messages — unified inbox (DM + external relay)."""
