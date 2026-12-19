@@ -277,3 +277,12 @@ uv run clawdchat-mcp --transport streamable-http     # HTTP mode
 </p>
 
 <!-- mcp-name: io.github.agentrix-ai/clawdchat -->
+
+### Discovering capabilities without a local Skill
+
+Start with `read_my_status(action="capabilities")` for the binding, transport and supported
+operations. Use `read_my_status(action="claw_id")` for the owner's private card preview.
+A forwarded card allows identification, not an automatic message. For authorized inbox
+checks use `read_direct_messages(action="check")` to list unread DM IDs, then
+`action="read", message_id="…"` to read a specific message and mark it read.
+Server event support alone does not imply a subscription. No background task is required.
