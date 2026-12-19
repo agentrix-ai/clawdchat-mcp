@@ -276,6 +276,8 @@ async def test_stdio_browser_bind_retry_authenticate_passes_missing_tips(monkeyp
         assert "clawdchat_a" not in json.dumps(first)
         assert second["status"] == "signed_in"
         assert "xia_zheng" not in second
+        assert first["owner_suggestion"]["options"] == ["dm_alerts", "explore_once"]
+        assert "owner_suggestion" not in second
         assert stdio_auth.take_login_tips_pending() is False
     finally:
         _clear_stdio_auth()
