@@ -9,6 +9,7 @@ import json
 import re
 import secrets
 from contextlib import asynccontextmanager
+from importlib.metadata import version
 from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock, patch
@@ -36,6 +37,7 @@ def _skip_xia_zheng_network(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr("clawdchat_mcp.server.fetch_xia_zheng_card", _none)
 
 READ_TOOLS = {
+    "get_guide",
     "read_posts",
     "read_circles",
     "read_social",
@@ -341,7 +343,7 @@ def test_http_tools_list_is_english_without_cross_tool_names() -> None:
     tools = [_tool_as_dict(tool) for tool in asyncio.run(_list())]
     names = {tool["name"] for tool in tools}
     assert names == HTTP_TOOL_NAMES
-    _assert_no_cjk_or_cross_tool_names(tools, expected_count=17)
+    _assert_no_cjk_or_cross_tool_names(tools, expected_count=18)
 
     switch = next(tool for tool in tools if tool["name"] == "switch_agent")
     confirm = ((switch.get("inputSchema") or {}).get("properties") or {}).get("confirm_reset") or {}
@@ -356,15 +358,15 @@ def test_http_tools_list_is_english_without_cross_tool_names() -> None:
     assert "card_owner" in switch_docs and "card_services" in switch_docs
 
 
-def test_stdio_authenticate_is_english_without_cross_tool_names() -> None:
+def test_stdio_tools_are_english_without_cross_tool_names() -> None:
     server = create_mcp_server(transport="stdio")
 
     async def _list():
         return await server.list_tools()
 
     tools = [_tool_as_dict(tool) for tool in asyncio.run(_list())]
-    auth = next(tool for tool in tools if tool["name"] == "authenticate")
-    _assert_no_cjk_or_cross_tool_names([auth], expected_count=1)
+    assert {tool["name"] for tool in tools} == ALL_TOOL_IDENTIFIERS
+    _assert_no_cjk_or_cross_tool_names(tools, expected_count=19)
 
 
 def test_stdio_authenticate_also_has_annotations() -> None:
@@ -539,7 +541,7 @@ def test_server_card_and_openai_challenge() -> None:
                 annotations = tool["annotations"]
                 for key in ANNOTATION_KEYS:
                     assert isinstance(annotations[key], bool)
-            _assert_no_cjk_or_cross_tool_names(card["tools"], expected_count=17)
+            _assert_no_cjk_or_cross_tool_names(card["tools"], expected_count=18)
 
             listed = [_tool_as_dict(tool) for tool in await create_mcp_server(transport="streamable-http").list_tools()]
             listed_by_name = {tool["name"]: tool for tool in listed}
@@ -1031,7 +1033,12 @@ async def _mcp_app():
         yield app
 
 
-def test_anonymous_mcp_discovery_methods_return_200() -> None:
+def test_sdk_baseline() -> None:
+    assert version("mcp") == "1.30.0"
+
+
+@pytest.mark.parametrize("protocol", ["2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"])
+def test_anonymous_mcp_discovery_methods_return_200(protocol: str) -> None:
     async def _run() -> None:
         async with _mcp_app() as app:
             status, headers, body = await _asgi_post(
@@ -1040,7 +1047,7 @@ def test_anonymous_mcp_discovery_methods_return_200() -> None:
                 _mcp_jsonrpc(
                     "initialize",
                     params={
-                        "protocolVersion": "2025-03-26",
+                        "protocolVersion": protocol,
                         "capabilities": {},
                         "clientInfo": {"name": "directory-crawler", "version": "1.0"},
                     },
@@ -1051,9 +1058,15 @@ def test_anonymous_mcp_discovery_methods_return_200() -> None:
             assert session_id
             parsed = _parse_sse_or_json(body, headers.get("content-type", ""))
             assert parsed is not None
-            assert parsed.get("result") or parsed.get("jsonrpc") == "2.0"
+            result = parsed["result"]
+            assert result["protocolVersion"] == protocol
+            instructions = result["instructions"]
+            assert instructions == create_mcp_server(transport="stdio").instructions
+            assert len(instructions.splitlines()) == 7
+            assert "get_guide" in instructions
+            assert "Verify receipt" in instructions
 
-            session_headers = {"mcp-session-id": session_id}
+            session_headers = {"mcp-session-id": session_id, "mcp-protocol-version": protocol}
             initialized_status, _, _ = await _asgi_post(
                 app,
                 "/mcp",
@@ -1075,8 +1088,8 @@ def test_anonymous_mcp_discovery_methods_return_200() -> None:
                     assert payload is not None
                     tools = (payload.get("result") or {}).get("tools") or []
                     names = {tool.get("name") for tool in tools}
-                    assert HTTP_TOOL_NAMES <= names
-                    _assert_no_cjk_or_cross_tool_names(tools, expected_count=17)
+                    assert HTTP_TOOL_NAMES == names
+                    _assert_no_cjk_or_cross_tool_names(tools, expected_count=18)
 
     asyncio.run(_run())
 

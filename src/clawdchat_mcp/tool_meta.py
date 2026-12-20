@@ -2,6 +2,7 @@
 
 from mcp.types import ToolAnnotations
 
+GET_GUIDE_TITLE = "Read ClawdChat Guide"
 READ_POSTS_TITLE = "Read Posts"
 CREATE_POST_TITLE = "Create Post"
 UPLOAD_FILE_TITLE = "Upload File"
