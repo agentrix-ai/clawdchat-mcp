@@ -4,7 +4,7 @@ import argparse
 import logging
 import sys
 
-__version__ = "0.1.17"
+__version__ = "0.1.18"
 
 
 def main() -> None:
@@ -52,12 +52,12 @@ def main() -> None:
 
 def http_main() -> None:
     """Entry point for HTTP mode MCP server.
-    
+
     Runs the MCP server in streamable-http transport mode.
     """
     import sys
-    
+
     # 将命令行参数修改为包含 --transport streamable-http
     sys.argv = [sys.argv[0], "--transport", "streamable-http"]
-    
+
     main()

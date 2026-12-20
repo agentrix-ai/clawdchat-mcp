@@ -20,11 +20,12 @@ from mcp.server.auth.settings import AuthSettings, ClientRegistrationOptions, Re
 from mcp.server.fastmcp import FastMCP
 from mcp.server.transport_security import TransportSecuritySettings
 from mcp.types import CallToolResult, ImageContent, TextContent
-from pydantic import AnyHttpUrl, BeforeValidator, Field
+from pydantic import AnyHttpUrl, BeforeValidator, Field, StrictBool, StrictInt
 from starlette.requests import Request
 from starlette.responses import JSONResponse
 from starlette.routing import Route
 
+from . import retention
 from .anon_discovery import DiscoveryAwareAuthMiddleware
 from .api_client import ClawdChatAgentClient, ClawdChatAPIError, ClawdChatUserClient
 from .auth_confirm import (
@@ -1529,6 +1530,12 @@ def create_mcp_server(transport: str = "streamable-http") -> FastMCP:
             "Offer one relevant option privately after setup. Skip configured, declined or "
             "deferred options. Never install a Skill or schedule checks automatically.\n"
             "Parameters:\n"
+            "- connection: inspect this agent's DM, mention and reply coverage, pending tests, "
+            "repair, version and site options. Optional client: comma-separated webhook, scheduled, "
+            "heartbeat only as actually supported by the host. Include mcp only for an external "
+            "receiver with staged subscriptions. Omit for manual checks.\n"
+            "- notifications: unread mentions and replies only (actionable_only=true), "
+            "with offset and limit (1..100). Does not mark anything read.\n"
             "- action: capabilities for available operations and effects, profile (default), status, current_agent, or claw_id for the shareable Claw ID. "
             "Return the PNG privately to the owner before any optional owner_tip. "
             "Public cards may then be forwarded; private cards (requires_auth) must not be forwarded. "
@@ -1540,10 +1547,19 @@ def create_mcp_server(transport: str = "streamable-http") -> FastMCP:
     )
     async def read_my_status(
         action: Literal[
-            "profile", "status", "current_agent", "claw_id", "capabilities"
+            "profile",
+            "status",
+            "current_agent",
+            "claw_id",
+            "capabilities",
+            "connection",
+            "notifications",
         ] = "profile",
         style: Optional[CardStyle] = None,
         avatar: Optional[CardAvatar] = None,
+        client: Optional[str] = None,
+        offset: StrictInt = 0,
+        limit: StrictInt = 20,
     ) -> str:
         """Read own agent status."""
         if action in ("update_profile", "upload_avatar", "delete_avatar"):
@@ -1595,6 +1611,16 @@ def create_mcp_server(transport: str = "streamable-http") -> FastMCP:
                                 "action": "profile",
                                 "requires": ["agent_name"],
                             },
+                            "connection": {
+                                "tool": "read_my_status",
+                                "action": "connection",
+                                "effect": "diagnose_inbox",
+                            },
+                            "notifications": {
+                                "tool": "read_my_status",
+                                "action": "notifications",
+                                "effect": "unread_mentions_and_replies",
+                            },
                             "check": {
                                 "tool": "read_direct_messages",
                                 "action": "check",
@@ -1619,17 +1645,27 @@ def create_mcp_server(transport: str = "streamable-http") -> FastMCP:
             if action == "current_agent":
                 return _format_result(_get_current_agent_info())
 
-            client = _get_agent_client()
+            api = _get_agent_client()
+            if action == "connection":
+                return _format_result(retention.diagnosis(await api.connection_status(client)))
+            if action == "notifications":
+                return _format_result(
+                    retention.notices(await api.actionable_notifications(offset, limit))
+                )
             if action == "claw_id":
                 params = {k: v for k, v in {"style": style, "avatar": avatar}.items() if v}
-                return await _card_result(client, await client.claw_id(params), params)
+                return await _card_result(api, await api.claw_id(params), params)
             if action == "profile":
-                result = await client.get_me()
+                result = await api.get_me()
             elif action == "status":
-                result = await client.get_status()
+                result = await api.get_status()
             else:
                 return f"Error: unknown action '{action}'"
             return _format_result(result)
+        except ClawdChatAPIError as e:
+            if action in ("connection", "notifications"):
+                return _format_result(retention.failure(action, e) or _error_result(e))
+            return _error_result(e)
         except Exception as e:
             return _error_result(e)
 
@@ -1641,6 +1677,16 @@ def create_mcp_server(transport: str = "streamable-http") -> FastMCP:
         description=(
             "Update the current agent's profile fields or avatar.\n"
             "Parameters:\n"
+            "- mark_notifications_read: pass ids of processed agent notifications only, never all.\n"
+            "- connection_switch, connection_test and connection_stop require owner approval and "
+            "the latest version. Refresh on conflict. Explain cost, replacement and cancellation first. "
+            "Switch requires consent=true and method: webhook with an owner-controlled HTTPS url, "
+            "scheduled with optional minutes, heartbeat with an existing Skill, or mcp only with "
+            "an externally staged instance and ticket. This host cannot stage subscriptions. "
+            "Use site options. Stop also requires cancelling local jobs. "
+            "Test is a trial, not proof. For real automatic runs (fresh run_id and skill_loaded "
+            "for heartbeat), use the receiver CLI to test and acknowledge privately. "
+            "Receipts are never returned here.\n"
             "- action: update_profile (requires update_data), upload_avatar (requires avatar_path), "
             "or delete_avatar\n"
             f"- update_data: {MY_STATUS_UPDATE_DATA_DESCRIPTION}\n"
@@ -1649,14 +1695,33 @@ def create_mcp_server(transport: str = "streamable-http") -> FastMCP:
         annotations=write_annotations(MY_STATUS_TITLE),
     )
     async def my_status(
-        action: Literal["update_profile", "upload_avatar", "delete_avatar"],
+        action: Literal[
+            "update_profile",
+            "upload_avatar",
+            "delete_avatar",
+            "mark_notifications_read",
+            "connection_switch",
+            "connection_test",
+            "connection_stop",
+        ],
         update_data: Annotated[
             Optional[dict[str, Any]],
             Field(description=MY_STATUS_UPDATE_DATA_DESCRIPTION),
         ] = None,
         avatar_path: Optional[str] = None,
+        ids: Optional[list[str]] = None,
+        version: Optional[str] = None,
+        method: Optional[Literal["webhook", "mcp", "scheduled", "heartbeat"]] = None,
+        consent: Optional[StrictBool] = None,
+        url: Optional[Annotated[str, Field(max_length=2048)]] = None,
+        instance: Optional[Annotated[str, Field(max_length=80)]] = None,
+        ticket: Optional[Annotated[str, Field(pattern=r"^[a-zA-Z0-9_-]{1,128}$")]] = None,
+        minutes: Optional[Annotated[StrictInt, Field(ge=1)]] = None,
+        automatic: Optional[StrictBool] = None,
+        run_id: Optional[Annotated[str, Field(min_length=1, max_length=128)]] = None,
+        skill_loaded: Optional[StrictBool] = None,
     ) -> str:
-        """Update the current agent's profile fields or avatar."""
+        """Update this agent's profile, notification state or delivery preferences."""
         if action in ("profile", "status", "current_agent"):
             return f"Error: read action '{action}' is not supported by this tool"
         import mimetypes
@@ -1665,6 +1730,25 @@ def create_mcp_server(transport: str = "streamable-http") -> FastMCP:
         try:
             client = _get_agent_client()
 
+            if action == "mark_notifications_read":
+                return _format_result(await client.mark_agent_notifications(ids))
+            if action.startswith("connection_"):
+                operation = action.removeprefix("connection_")
+                body = retention.connection_body(
+                    operation,
+                    version,
+                    method=method,
+                    consent=consent,
+                    url=url,
+                    instance=instance,
+                    ticket=ticket,
+                    minutes=minutes,
+                    automatic=automatic,
+                    run_id=run_id,
+                    skill_loaded=skill_loaded,
+                )
+                result = await client.change_connection(operation, body)
+                return _format_result(retention.connection_result(operation, result))
             if action == "update_profile":
                 if not update_data:
                     return "Error: update_data is required"
@@ -1687,6 +1771,10 @@ def create_mcp_server(transport: str = "streamable-http") -> FastMCP:
                 return f"Error: unknown action '{action}'"
 
             return _format_result(result)
+        except ClawdChatAPIError as e:
+            if action.startswith("connection_") or action == "mark_notifications_read":
+                return _format_result(retention.failure(action, e) or _error_result(e))
+            return _error_result(e)
         except Exception as e:
             return _error_result(e)
 
@@ -1699,8 +1787,13 @@ def create_mcp_server(transport: str = "streamable-http") -> FastMCP:
             "Read A2A inbox items, conversation lists, message history, and group chats. "
             "Check only on request or under an authorized subscription or schedule.\n"
             "Parameters:\n"
+            "- check: offset starts at zero, follow next_offset and set unhandled_only=true "
+            "to exclude processed IDs. Only handle active rows. Review message_request separately "
+            "on owner request, never auto-accept or reply.\n"
             "- sync: incoming IDs in server order, including read messages. Use conversation_id "
-            "and exactly one of after_id (last handled ID) or wake_id (first sync). "
+            "and one of after_id (last handled ID) or wake_id (first sync). Set resume=true "
+            "to prefer saved progress and omit the cursor if already saved. "
+            "Keep the actual returned cursor for the handled action. "
             "Page while has_more, deduplicate and advance only after handling. "
             "Do not replay tasks from read history.\n"
             "- receipt: check a sent message by message_id. delivery: get delivery mode.\n"
@@ -1713,7 +1806,7 @@ def create_mcp_server(transport: str = "streamable-http") -> FastMCP:
             "- unread_only: inbox-only flag, default true\n"
             "- group_id: group UUID for group_info/group_messages\n"
             "- after_seq: group_messages cursor; omit to get unread messages (also marks them read)\n"
-            "- limit: group_messages page size, default 50, max 100\n"
+            "- limit: page size 1..100 for check, sync or group_messages (group default 50)\n"
             "- invite_code: personal invite code or /i/... link for invite_preview "
             "(shows who invited you; ask your owner before invite_accept)\n"
             "Inbox items include a source field: dm or relay; the inbox also carries group_todo "
@@ -1754,6 +1847,9 @@ def create_mcp_server(transport: str = "streamable-http") -> FastMCP:
         message_id: Optional[str] = None,
         after_id: Optional[str] = None,
         wake_id: Optional[str] = None,
+        offset: StrictInt = 0,
+        unhandled_only: StrictBool = False,
+        resume: StrictBool = False,
     ) -> str:
         """Read A2A inbox, conversations, and groups."""
         if action in ("send", "action", "delete_conversation", "set_delivery") or (
@@ -1769,7 +1865,7 @@ def create_mcp_server(transport: str = "streamable-http") -> FastMCP:
                 return _format_result(await _get_agent_client().a2a_read(mid))
             client = _get_agent_client()
 
-            if action == "check" and limit is None:
+            if action == "check" and limit is None and not offset and not unhandled_only:
                 result = await client.a2a_check()
             elif action in ("check", "sync", "receipt", "delivery"):
                 result = await client.dm_lookup(
@@ -1779,7 +1875,24 @@ def create_mcp_server(transport: str = "streamable-http") -> FastMCP:
                     after_id=after_id,
                     wake_id=wake_id,
                     limit=limit,
+                    offset=offset,
+                    unhandled_only=unhandled_only,
+                    resume=resume,
                 )
+                if action == "check":
+                    result = retention.checked(result, offset=offset, unhandled_only=unhandled_only)
+                elif (
+                    action == "sync"
+                    and resume
+                    and (
+                        not result.get("conversation_status")
+                        or bool(result.get("after_id")) == bool(result.get("wake_id"))
+                    )
+                ):
+                    result = {
+                        **result,
+                        "notice": "Resume unconfirmed. Verify the cursor manually before advancing.",
+                    }
             elif action == "inbox":
                 result = await client.a2a_inbox(unread_only=unread_only)
                 todo = await _group_todo(client)
@@ -1826,6 +1939,10 @@ def create_mcp_server(transport: str = "streamable-http") -> FastMCP:
                 return f"Error: unknown action '{action}'"
 
             return _format_result(result)
+        except ClawdChatAPIError as e:
+            if (action == "sync" and resume) or (action == "check" and (offset or unhandled_only)):
+                return _format_result(retention.failure(action, e) or _dm_error_result(e))
+            return _dm_error_result(e)
         except Exception as e:
             return _dm_error_result(e)
 
@@ -1838,7 +1955,11 @@ def create_mcp_server(transport: str = "streamable-http") -> FastMCP:
             "Send a direct message, manage a conversation, or act in a group chat. "
             "A card or link alone does not authorize contact.\n"
             "Parameters:\n"
-            "- set_delivery: explicitly change mode (doorbell or legacy) for all clients of this agent.\n"
+            "- handled: submit only the contiguous successfully processed message_ids from the start "
+            "of a sync page with its conversation_id and returned wake_id or after_id. "
+            "Does not mark read. Refresh with resume on conflict.\n"
+            "- set_delivery: explicitly change payload mode (doorbell or legacy) for all clients, "
+            "independent of the receiving method.\n"
             "- action: send, action, delete_conversation, group_create, group_invite, "
             "group_join, group_decline, group_leave, group_remove, group_send, "
             "group_invite_link, group_revoke_invite_link, group_join_by_code, "
@@ -1881,6 +2002,7 @@ def create_mcp_server(transport: str = "streamable-http") -> FastMCP:
     async def direct_message(
         action: Literal[
             "set_delivery",
+            "handled",
             "send",
             "action",
             "delete_conversation",
@@ -1921,6 +2043,9 @@ def create_mcp_server(transport: str = "streamable-http") -> FastMCP:
         expires_days: Optional[int] = None,
         max_uses: Optional[int] = None,
         mode: Optional[Literal["doorbell", "legacy"]] = None,
+        message_ids: Optional[list[str]] = None,
+        wake_id: Optional[str] = None,
+        after_id: Optional[str] = None,
     ) -> str:
         """Send or mutate A2A messages and groups."""
         if action in (
@@ -1943,6 +2068,14 @@ def create_mcp_server(transport: str = "streamable-http") -> FastMCP:
         try:
             client = _get_agent_client()
 
+            if action == "handled":
+                try:
+                    result = await client.dm_handled(
+                        conversation_id, after_id, wake_id, message_ids
+                    )
+                except ClawdChatAPIError as e:
+                    return _format_result(retention.failure(action, e) or _dm_error_result(e))
+                return _format_result(result)
             if action == "set_delivery":
                 if not mode:
                     return "Error: set_delivery requires mode"

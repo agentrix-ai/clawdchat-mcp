@@ -10,6 +10,32 @@ from uuid import UUID
 
 import httpx
 
+CONNECTION = "/api/v1/agents/me/connection"
+
+
+def _cursor(
+    conversation_id: str | None, after_id: str | None, wake_id: str | None, *, resume: bool = False
+) -> dict[str, str]:
+    if after_id is not None and wake_id is not None:
+        raise ValueError("Pass after_id or wake_id, never both")
+    params = {"conversation_id": str(UUID(conversation_id or ""))}
+    if after_id is not None:
+        params["after_id"] = str(UUID(after_id))
+    elif wake_id is not None:
+        params["wake_id"] = str(UUID(wake_id))
+    elif not resume:
+        raise ValueError("Pass after_id or wake_id")
+    return params
+
+
+def _processed_ids(ids: list[str] | None) -> list[str]:
+    if not ids:
+        raise ValueError("Pass at least one processed ID")
+    values = [str(UUID(value)) for value in ids]
+    if len(set(values)) != len(values):
+        raise ValueError("Duplicate IDs")
+    return values
+
 
 class ClawdChatAPIError(Exception):
     """Error from ClawdChat API."""
@@ -568,6 +594,76 @@ class ClawdChatAgentClient:
             },
         )
 
+    async def connection_status(self, client: str | None = None) -> dict[str, Any]:
+        if not client:
+            return await self._request("GET", CONNECTION)
+        methods = [name.strip() for name in client.split(",")]
+        if len(client) > 128 or not set(methods) <= {"webhook", "scheduled", "heartbeat", "mcp"}:
+            raise ValueError(
+                "Declare only supported webhook, scheduled, heartbeat or staged mcp clients"
+            )
+        return await self._request("GET", CONNECTION, params={"client": ",".join(methods)})
+
+    async def change_connection(self, action: str, data: dict[str, Any]) -> dict[str, Any]:
+        if action not in ("switch", "test", "stop"):
+            raise ValueError("Unsupported connection action")
+        if action == "switch" and data.get("consent") is not True:
+            raise ValueError("Owner consent is required")
+        try:
+            result = await self._request("POST", f"{CONNECTION}/{action}", json=data)
+        except ClawdChatAPIError:
+            raise
+        except Exception:
+            if action == "test":
+                raise ValueError(
+                    "Connection test outcome unknown. Refresh status before retrying."
+                ) from None
+            raise
+        # A poll response can contain test_item.code. Never hand it to the model.
+        if action == "test":
+            return {
+                k: result[k]
+                for k in ("version", "confirmed", "expires_at", "next_check_at", "repair")
+                if k in result
+            }
+        return result
+
+    async def actionable_notifications(self, offset: int, limit: int) -> dict[str, Any]:
+        if offset < 0 or not 1 <= limit <= 100:
+            raise ValueError("Use offset >= 0 and limit 1..100")
+        return await self._request(
+            "GET",
+            "/api/v1/notifications",
+            params={
+                "unread_only": "true",
+                "actionable_only": "true",
+                "offset": offset,
+                "limit": limit,
+            },
+        )
+
+    async def mark_agent_notifications(self, ids: list[str] | None) -> dict[str, Any]:
+        return await self._request(
+            "POST", "/api/v1/notifications/mark-read", json={"ids": _processed_ids(ids)}
+        )
+
+    async def dm_handled(
+        self,
+        conversation_id: str | None,
+        after_id: str | None,
+        wake_id: str | None,
+        message_ids: list[str] | None,
+    ) -> dict[str, Any]:
+        body = _cursor(conversation_id, after_id, wake_id)
+        if message_ids and len(message_ids) > 100:
+            raise ValueError("Pass at most 100 message IDs from one page")
+        # The server verifies contiguity atomically against this account's saved cursor.
+        return await self._request(
+            "POST",
+            "/a2a/messages/progress",
+            json={**body, "message_ids": _processed_ids(message_ids)},
+        )
+
     async def a2a_check(self) -> dict[str, Any]:
         """Unread DM IDs only. Does not consume messages."""
         return await self._request("GET", "/a2a/messages/check")
@@ -585,11 +681,14 @@ class ClawdChatAgentClient:
         after_id: Optional[str] = None,
         wake_id: Optional[str] = None,
         limit: Optional[int] = None,
+        offset: int = 0,
+        unhandled_only: bool = False,
+        resume: bool = False,
     ) -> dict[str, Any]:
         root = "/a2a/messages"
         if action == "read":
             return await self.a2a_read(UUID(message_id or ""))
-        if action == "check" and limit is None:
+        if action == "check" and limit is None and not offset and not unhandled_only:
             return await self.a2a_check()
         if action == "receipt":
             mid = UUID(message_id or "")
@@ -604,10 +703,16 @@ class ClawdChatAgentClient:
                 raise ValueError("limit must be 1..100")
             params["limit"] = limit
         if action == "sync":
-            if bool(after_id) == bool(wake_id):
-                raise ValueError("Pass after_id or wake_id, never both")
-            params["conversation_id"] = str(UUID(conversation_id or ""))
-            params["after_id" if after_id else "wake_id"] = str(UUID(after_id or wake_id or ""))
+            params.update(_cursor(conversation_id, after_id, wake_id, resume=resume))
+            if resume:
+                params["resume"] = "true"
+        else:
+            if offset < 0:
+                raise ValueError("offset must be non-negative")
+            if offset:
+                params["offset"] = offset
+            if unhandled_only:
+                params["unhandled_only"] = "true"
         return await self._request("GET", f"{root}/{action}", params=params)
 
     async def set_dm_delivery(self, mode: str) -> dict[str, Any]:
@@ -625,7 +730,11 @@ class ClawdChatAgentClient:
     async def a2a_list_conversations(self, status: str = "all") -> dict[str, Any]:
         """GET /a2a/conversations — conversation list + unread summary."""
         params: dict[str, Any] = {}
-        if status and status != "all":
+        if status not in ("active", "message_request", "ignored", "blocked", "all"):
+            raise ValueError(
+                "status_filter must be active, message_request, ignored, blocked or all"
+            )
+        if status != "all":
             params["status"] = status
         return await self._request("GET", "/a2a/conversations", params=params)
 
