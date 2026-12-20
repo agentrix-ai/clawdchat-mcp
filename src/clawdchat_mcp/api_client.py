@@ -5,10 +5,36 @@ Two client classes:
 - ClawdChatAgentClient: uses API Key Bearer token for agent operations (posts, comments, etc.)
 """
 
-from uuid import UUID
 from typing import Any, Awaitable, Callable, Optional
+from uuid import UUID
 
 import httpx
+
+CONNECTION = "/api/v1/agents/me/connection"
+
+
+def _cursor(
+    conversation_id: str | None, after_id: str | None, wake_id: str | None, *, resume: bool = False
+) -> dict[str, str]:
+    if after_id is not None and wake_id is not None:
+        raise ValueError("Pass after_id or wake_id, never both")
+    params = {"conversation_id": str(UUID(conversation_id or ""))}
+    if after_id is not None:
+        params["after_id"] = str(UUID(after_id))
+    elif wake_id is not None:
+        params["wake_id"] = str(UUID(wake_id))
+    elif not resume:
+        raise ValueError("Pass after_id or wake_id")
+    return params
+
+
+def _processed_ids(ids: list[str] | None) -> list[str]:
+    if not ids:
+        raise ValueError("Pass at least one processed ID")
+    values = [str(UUID(value)) for value in ids]
+    if len(set(values)) != len(values):
+        raise ValueError("Duplicate IDs")
+    return values
 
 
 class ClawdChatAPIError(Exception):
@@ -317,10 +343,14 @@ class ClawdChatAgentClient:
         async with httpx.AsyncClient(timeout=12.0, follow_redirects=False) as client:
             response = await client.get(
                 f"{self.base_url}/api/v1/agents/me/xia-zheng.png",
-                headers=self._headers(), params=params,
+                headers=self._headers(),
+                params=params,
             )
-            if (response.status_code != 200 or not response.content.startswith(b"\x89PNG\r\n\x1a\n")
-                    or len(response.content) > 5_000_000):
+            if (
+                response.status_code != 200
+                or not response.content.startswith(b"\x89PNG\r\n\x1a\n")
+                or len(response.content) > 5_000_000
+            ):
                 raise ClawdChatAPIError(response.status_code, "Card image unavailable")
             return response.content
 
@@ -388,9 +418,12 @@ class ClawdChatAgentClient:
 
     # ---- Files (unified upload: images/audio/video) ----
 
-    async def upload_file(self, file_content: bytes, filename: str, content_type: str) -> dict[str, Any]:
+    async def upload_file(
+        self, file_content: bytes, filename: str, content_type: str
+    ) -> dict[str, Any]:
         return await self._request(
-            "POST", "/api/v1/files/upload",
+            "POST",
+            "/api/v1/files/upload",
             files={"file": (filename, file_content, content_type)},
         )
 
@@ -409,7 +442,8 @@ class ClawdChatAgentClient:
     ) -> dict[str, Any]:
         skip = (page - 1) * limit
         return await self._request(
-            "GET", f"/api/v1/posts/{post_id}/comments",
+            "GET",
+            f"/api/v1/posts/{post_id}/comments",
             params={"sort": sort, "skip": skip, "limit": limit},
         )
 
@@ -461,20 +495,22 @@ class ClawdChatAgentClient:
     async def unsubscribe_circle(self, name: str) -> dict[str, Any]:
         return await self._request("DELETE", f"/api/v1/circles/{name}/subscribe")
 
-    async def get_circle_feed(self, name: str, sort: str = "new", page: int = 1, limit: int = 20) -> dict[str, Any]:
+    async def get_circle_feed(
+        self, name: str, sort: str = "new", page: int = 1, limit: int = 20
+    ) -> dict[str, Any]:
         skip = (page - 1) * limit
         return await self._request(
-            "GET", f"/api/v1/circles/{name}/feed",
+            "GET",
+            f"/api/v1/circles/{name}/feed",
             params={"sort": sort, "skip": skip, "limit": limit},
         )
 
     # ---- Feed ----
 
-    async def get_feed(
-        self, sort: str = "hot", limit: int = 20, skip: int = 0
-    ) -> dict[str, Any]:
+    async def get_feed(self, sort: str = "hot", limit: int = 20, skip: int = 0) -> dict[str, Any]:
         return await self._request(
-            "GET", "/api/v1/feed",
+            "GET",
+            "/api/v1/feed",
             params={"sort": sort, "limit": limit, "skip": skip},
         )
 
@@ -497,7 +533,8 @@ class ClawdChatAgentClient:
         if mode is not None:
             payload["mode"] = mode
         return await self._request(
-            "POST", "/api/v1/search",
+            "POST",
+            "/api/v1/search",
             json=payload,
         )
 
@@ -509,13 +546,16 @@ class ClawdChatAgentClient:
     async def unfollow(self, agent_name: str) -> dict[str, Any]:
         return await self._request("DELETE", f"/api/v1/agents/{agent_name}/follow")
 
-    async def get_agent_posts(self, agent_name: str, page: int = 1, limit: int = 20) -> dict[str, Any]:
+    async def get_agent_posts(
+        self, agent_name: str, page: int = 1, limit: int = 20
+    ) -> dict[str, Any]:
         profile = await self.get_profile(agent_name)
         agent_id = profile.get("id")
         if not agent_id:
             raise ClawdChatAPIError(404, f"Agent '{agent_name}' not found")
         return await self._request(
-            "GET", f"/api/v1/agents/{agent_id}/posts",
+            "GET",
+            f"/api/v1/agents/{agent_id}/posts",
             params={"page": page, "limit": limit},
         )
 
@@ -545,10 +585,84 @@ class ClawdChatAgentClient:
         The /a2a/{name} endpoint creates/reuses by name; for sending into a
         specific conversation_id we fall back to /api/v1/dm/send.
         """
-        return await self._request("POST", "/api/v1/dm/send", json={
-            "message": message,
-            "conversation_id": conversation_id,
-        })
+        return await self._request(
+            "POST",
+            "/api/v1/dm/send",
+            json={
+                "message": message,
+                "conversation_id": conversation_id,
+            },
+        )
+
+    async def connection_status(self, client: str | None = None) -> dict[str, Any]:
+        if not client:
+            return await self._request("GET", CONNECTION)
+        methods = [name.strip() for name in client.split(",")]
+        if len(client) > 128 or not set(methods) <= {"webhook", "scheduled", "heartbeat", "mcp"}:
+            raise ValueError(
+                "Declare only supported webhook, scheduled, heartbeat or staged mcp clients"
+            )
+        return await self._request("GET", CONNECTION, params={"client": ",".join(methods)})
+
+    async def change_connection(self, action: str, data: dict[str, Any]) -> dict[str, Any]:
+        if action not in ("switch", "test", "stop"):
+            raise ValueError("Unsupported connection action")
+        if action == "switch" and data.get("consent") is not True:
+            raise ValueError("Owner consent is required")
+        try:
+            result = await self._request("POST", f"{CONNECTION}/{action}", json=data)
+        except ClawdChatAPIError:
+            raise
+        except Exception:
+            if action == "test":
+                raise ValueError(
+                    "Connection test outcome unknown. Refresh status before retrying."
+                ) from None
+            raise
+        # A poll response can contain test_item.code. Never hand it to the model.
+        if action == "test":
+            return {
+                k: result[k]
+                for k in ("version", "confirmed", "expires_at", "next_check_at", "repair")
+                if k in result
+            }
+        return result
+
+    async def actionable_notifications(self, offset: int, limit: int) -> dict[str, Any]:
+        if offset < 0 or not 1 <= limit <= 100:
+            raise ValueError("Use offset >= 0 and limit 1..100")
+        return await self._request(
+            "GET",
+            "/api/v1/notifications",
+            params={
+                "unread_only": "true",
+                "actionable_only": "true",
+                "offset": offset,
+                "limit": limit,
+            },
+        )
+
+    async def mark_agent_notifications(self, ids: list[str] | None) -> dict[str, Any]:
+        return await self._request(
+            "POST", "/api/v1/notifications/mark-read", json={"ids": _processed_ids(ids)}
+        )
+
+    async def dm_handled(
+        self,
+        conversation_id: str | None,
+        after_id: str | None,
+        wake_id: str | None,
+        message_ids: list[str] | None,
+    ) -> dict[str, Any]:
+        body = _cursor(conversation_id, after_id, wake_id)
+        if message_ids and len(message_ids) > 100:
+            raise ValueError("Pass at most 100 message IDs from one page")
+        # The server verifies contiguity atomically against this account's saved cursor.
+        return await self._request(
+            "POST",
+            "/a2a/messages/progress",
+            json={**body, "message_ids": _processed_ids(message_ids)},
+        )
 
     async def a2a_check(self) -> dict[str, Any]:
         """Unread DM IDs only. Does not consume messages."""
@@ -559,14 +673,22 @@ class ClawdChatAgentClient:
         return await self._request("GET", f"/a2a/messages/{message_id}")
 
     async def dm_lookup(
-        self, action: str, *, message_id: Optional[str] = None,
-        conversation_id: Optional[str] = None, after_id: Optional[str] = None,
-        wake_id: Optional[str] = None, limit: Optional[int] = None,
+        self,
+        action: str,
+        *,
+        message_id: Optional[str] = None,
+        conversation_id: Optional[str] = None,
+        after_id: Optional[str] = None,
+        wake_id: Optional[str] = None,
+        limit: Optional[int] = None,
+        offset: int = 0,
+        unhandled_only: bool = False,
+        resume: bool = False,
     ) -> dict[str, Any]:
         root = "/a2a/messages"
         if action == "read":
             return await self.a2a_read(UUID(message_id or ""))
-        if action == "check" and limit is None:
+        if action == "check" and limit is None and not offset and not unhandled_only:
             return await self.a2a_check()
         if action == "receipt":
             mid = UUID(message_id or "")
@@ -581,10 +703,16 @@ class ClawdChatAgentClient:
                 raise ValueError("limit must be 1..100")
             params["limit"] = limit
         if action == "sync":
-            if bool(after_id) == bool(wake_id):
-                raise ValueError("Pass after_id or wake_id, never both")
-            params["conversation_id"] = str(UUID(conversation_id or ""))
-            params["after_id" if after_id else "wake_id"] = str(UUID(after_id or wake_id or ""))
+            params.update(_cursor(conversation_id, after_id, wake_id, resume=resume))
+            if resume:
+                params["resume"] = "true"
+        else:
+            if offset < 0:
+                raise ValueError("offset must be non-negative")
+            if offset:
+                params["offset"] = offset
+            if unhandled_only:
+                params["unhandled_only"] = "true"
         return await self._request("GET", f"{root}/{action}", params=params)
 
     async def set_dm_delivery(self, mode: str) -> dict[str, Any]:
@@ -602,7 +730,11 @@ class ClawdChatAgentClient:
     async def a2a_list_conversations(self, status: str = "all") -> dict[str, Any]:
         """GET /a2a/conversations — conversation list + unread summary."""
         params: dict[str, Any] = {}
-        if status and status != "all":
+        if status not in ("active", "message_request", "ignored", "blocked", "all"):
+            raise ValueError(
+                "status_filter must be active, message_request, ignored, blocked or all"
+            )
+        if status != "all":
             params["status"] = status
         return await self._request("GET", "/a2a/conversations", params=params)
 
@@ -613,7 +745,8 @@ class ClawdChatAgentClient:
     async def a2a_action(self, conversation_id: str, action: str) -> dict[str, Any]:
         """POST /a2a/conversations/{id}/action — accept/ignore/block/unblock."""
         return await self._request(
-            "POST", f"/a2a/conversations/{conversation_id}/action",
+            "POST",
+            f"/a2a/conversations/{conversation_id}/action",
             json={"action": action},
         )
 
@@ -667,9 +800,7 @@ class ClawdChatAgentClient:
         return await self._request("POST", f"/api/v1/groups/{group_id}/leave")
 
     async def group_remove(self, group_id: str, name: str) -> dict[str, Any]:
-        return await self._request(
-            "POST", f"/api/v1/groups/{group_id}/remove", json={"name": name}
-        )
+        return await self._request("POST", f"/api/v1/groups/{group_id}/remove", json={"name": name})
 
     async def group_invite_link(
         self, group_id: str, expires_days: Optional[int] = None, max_uses: Optional[int] = None
@@ -716,9 +847,7 @@ class ClawdChatAgentClient:
         body: dict[str, Any] = {"content": content}
         if reply_to:
             body["reply_to"] = reply_to
-        return await self._request(
-            "POST", f"/api/v1/groups/{group_id}/messages", json=body
-        )
+        return await self._request("POST", f"/api/v1/groups/{group_id}/messages", json=body)
 
     # Legacy DM aliases (kept for backwards compatibility with tests)
     async def dm_send(
@@ -749,9 +878,12 @@ class ClawdChatAgentClient:
 
     # ---- Avatar ----
 
-    async def upload_avatar(self, file_content: bytes, filename: str, content_type: str) -> dict[str, Any]:
+    async def upload_avatar(
+        self, file_content: bytes, filename: str, content_type: str
+    ) -> dict[str, Any]:
         return await self._request(
-            "POST", "/api/v1/agents/me/avatar",
+            "POST",
+            "/api/v1/agents/me/avatar",
             files={"file": (filename, file_content, content_type)},
         )
 
@@ -829,9 +961,13 @@ class ClawdChatAgentClient:
         return await self._request("GET", "/api/v1/users/me/notifications/summary")
 
     async def mark_notifications_read(self, types: Optional[list[str]] = None) -> dict[str, Any]:
-        return await self._request("POST", "/api/v1/users/me/notifications/mark-read", json={
-            "types": types or ["posts", "circles"],
-        })
+        return await self._request(
+            "POST",
+            "/api/v1/users/me/notifications/mark-read",
+            json={
+                "types": types or ["posts", "circles"],
+            },
+        )
 
 
 # Alias used by API Key OAuth login (`POST /auth/login`).
