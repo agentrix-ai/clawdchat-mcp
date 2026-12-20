@@ -15,17 +15,11 @@ import socket
 from typing import Any, Optional
 
 from ..config import settings
-from . import registry
+from . import registry, verified
 from .delivery import PostFn, SleepFn, deliver_event
 from .handlers import principal_active
 from .registry import EventSpec, StreamEvent, parse_stream_entry
-from .store import (
-    CONSECUTIVE_FAIL_DROP,
-    Subscription,
-    SubscriptionStore,
-    _h,
-    followers_route_key,
-)
+from .store import CONSECUTIVE_FAIL_DROP, Subscription, SubscriptionStore, _h, followers_route_key
 
 logger = logging.getLogger(__name__)
 
@@ -116,7 +110,10 @@ async def _deliver_one(
             await store.delete(sub.id, sub.agent_id)
             logger.info("MCP events sub=%s dropped: access revoked", sub.id)
             return "revoked"
-        if spec.name == registry.FOLLOWING_EVENT and _following_mode(sub.arguments or {}) == "digest":
+        if (
+            spec.name == registry.FOLLOWING_EVENT
+            and _following_mode(sub.arguments or {}) == "digest"
+        ):
             await store.buffer_following_digest(
                 sub,
                 post_id=event.get("post_id"),
@@ -133,7 +130,17 @@ async def _deliver_one(
         secrets = store.signing_secrets(sub)
         if not secrets:
             return "no_secret"
-        outcome = await deliver_event(sub.url, payload, secrets, sub.id, post=post, sleep=sleep)
+        try:
+            outcome = await deliver_event(
+                sub.url,
+                payload,
+                secrets,
+                sub.id,
+                post=verified.legacy_post(store, token_store, sub, post),
+                sleep=sleep,
+            )
+        except verified.Unavailable:
+            return "paused"
         if outcome.ok:
             await store.mark_sent(sub.id, payload["eventId"])
             return "delivered"
@@ -172,7 +179,17 @@ async def _deliver_payload(
         secrets = store.signing_secrets(sub)
         if not secrets:
             return "no_secret"
-        outcome = await deliver_event(sub.url, payload, secrets, sub.id, post=post, sleep=sleep)
+        try:
+            outcome = await deliver_event(
+                sub.url,
+                payload,
+                secrets,
+                sub.id,
+                post=verified.legacy_post(store, token_store, sub, post),
+                sleep=sleep,
+            )
+        except verified.Unavailable:
+            return "paused"
         if outcome.ok:
             await store.mark_sent(sub.id, payload["eventId"])
             return "delivered"
@@ -214,7 +231,9 @@ async def process_entry(
             for sub in subs:
                 if sub.name != spec.name:
                     continue
-                jobs.append(_deliver_one(sub, event, spec, store, token_store, post, sleep, sem, now))
+                jobs.append(
+                    _deliver_one(sub, event, spec, store, token_store, post, sleep, sem, now)
+                )
         elif spec.routing == registry.ROUTING_FANOUT:
             for agent_id in await _fanout_agent_ids(store, event.actor_id, spec.name):
                 for sub in await store.for_agent(agent_id):
@@ -282,7 +301,9 @@ async def flush_due_digests(
     return results
 
 
-async def run_consumer(redis: Any, store: SubscriptionStore, token_store: Any, stop: asyncio.Event) -> None:
+async def run_consumer(
+    redis: Any, store: SubscriptionStore, token_store: Any, stop: asyncio.Event
+) -> None:
     stream = settings.mcp_events_stream_key
     group = settings.mcp_events_instance
     consumer = f"{socket.gethostname()}-{group}"

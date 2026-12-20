@@ -14,7 +14,7 @@ from datetime import datetime, timezone
 from typing import Any, Awaitable, Callable, Optional
 
 from ..config import parse_instance_names, settings
-from . import registry, safety
+from . import registry, safety, verified
 from .delivery import PostFn, VerificationError, verify_callback
 from .signing import InvalidSecret, decode_secret
 from .store import (
@@ -119,7 +119,10 @@ def single_active_prefixes(store_prefix: str) -> list[str]:
     """This store's prefix, this instance name, then configured peers (deduped)."""
     prefixes = [store_prefix]
     seen = {store_prefix}
-    names = [settings.mcp_events_instance, *parse_instance_names(settings.mcp_events_peer_instances)]
+    names = [
+        settings.mcp_events_instance,
+        *parse_instance_names(settings.mcp_events_peer_instances),
+    ]
     for name in names:
         name = (name or "").strip()
         if not name:
@@ -266,15 +269,81 @@ async def handle(
     update_me: Optional[UpdateMeFn] = None,
 ) -> dict:
     if method == "events/list":
-        return registry.list_events((params or {}).get("cursor") if isinstance(params, dict) else None)
+        return registry.list_events(
+            (params or {}).get("cursor") if isinstance(params, dict) else None
+        )
+
+    if (
+        method in ("events/subscribe", "events/unsubscribe")
+        and isinstance(params, dict)
+        and (
+            "ticket" in params
+            or params.get("stage", False) is not False
+            or "additionalEvents" in params
+        )
+    ):
+        # An explicit staging request must never fall through to destructive legacy cleanup.
+        subscribing = method == "events/subscribe"
+        if not verified.enabled() or not principal.agent_api_key or not principal.client_id:
+            raise RpcError(INVALID_PARAMS, "Verified delivery unavailable")
+        name, arguments, url, secret = _parse_common(
+            params, need_secret=subscribing, allow_disabled=not subscribing
+        )
+        if arguments:
+            raise RpcError(INVALID_PARAMS, "Verified delivery requires full event coverage")
+        try:
+            if "ticket" in params:
+                if "additionalEvents" in params or "stage" in params:
+                    raise RpcError(INVALID_PARAMS, "Use the existing ticket alone")
+                row = await verified.manage(
+                    store,
+                    principal,
+                    params["ticket"],
+                    name,
+                    url,
+                    secret if subscribing else None,
+                    grant_ttl_ms(params),
+                )
+                if row is None:
+                    return {}
+            else:
+                extra = params.get("additionalEvents", [])
+                if (
+                    not subscribing
+                    or params.get("stage") is not True
+                    or not isinstance(extra, list)
+                ):
+                    raise RpcError(INVALID_PARAMS, "Use stage=true to request a new receiver")
+                names = [name, *extra]
+                if not all(isinstance(n, str) for n in names) or len(names) != len(set(names)):
+                    raise RpcError(INVALID_PARAMS, "Invalid additional events")
+                row = await verified.stage(
+                    store, principal, names, url, secret, grant_ttl_ms(params), post
+                )
+        except VerificationError as exc:
+            raise RpcError(
+                CALLBACK_ENDPOINT_ERROR, "CallbackEndpointError", {"reason": exc.reason}
+            ) from None
+        except verified.Unavailable:
+            raise RpcError(
+                INVALID_PARAMS, "Receiver unavailable. Check connection status."
+            ) from None
+        result = _subscribe_result(
+            row.receiver_id, row.expires_at, cleared_subscriptions=0, cleared_legacy_webhook=False
+        )
+        result["_meta"].update(
+            instance=settings.mcp_events_instance,
+            ticket=row.ticket,
+            events=row.events,
+            staged=not bool(row.generation),
+        )
+        return result
 
     if method == "events/subscribe":
         name, arguments, url, secret = _parse_common(params, need_secret=True)
         ttl_ms = grant_ttl_ms(params)
         sid = subscription_id(principal.agent_id, url, name, arguments)
-        await _assert_within_sub_limit(
-            store, principal, name=name, url=url, sid=sid
-        )
+        await _assert_within_sub_limit(store, principal, name=name, url=url, sid=sid)
         now = time.time()
         existing = await store.get(sid)
         if not await store.is_verified(principal.agent_id, url):
@@ -282,7 +351,9 @@ async def handle(
                 await verify_callback(url, secret, sid, post=post)
             except VerificationError as exc:
                 logger.warning("MCP events verification failed sub=%s reason=%s", sid, exc.reason)
-                raise RpcError(CALLBACK_ENDPOINT_ERROR, "CallbackEndpointError", {"reason": exc.reason})
+                raise RpcError(
+                    CALLBACK_ENDPOINT_ERROR, "CallbackEndpointError", {"reason": exc.reason}
+                )
             await store.mark_verified(principal.agent_id, url)
         sub = Subscription(
             id=sid,
@@ -303,18 +374,26 @@ async def handle(
                 sub.prev_until = now + ROTATION_WINDOW_SECONDS
             elif existing.prev_until > now:
                 sub.prev_secret_enc, sub.prev_until = existing.prev_secret_enc, existing.prev_until
-        await store.put(sub)
-        cleared_subscriptions = 0
-        cleared_legacy_webhook = False
-        if settings.mcp_events_single_active_enabled:
-            cleared_subscriptions = await _clear_stale_subscriptions(
-                store,
-                principal,
-                keep_url=sub.url,
-                event_name=sub.name,
-                keep_sid=sub.id,
-            )
-            cleared_legacy_webhook = await _clear_legacy_webhook(principal, update_me=update_me)
+        try:
+            async with verified.legacy_write(store, principal):
+                await store.put(sub)
+                cleared_subscriptions = 0
+                cleared_legacy_webhook = False
+                if settings.mcp_events_single_active_enabled:
+                    cleared_subscriptions = await _clear_stale_subscriptions(
+                        store,
+                        principal,
+                        keep_url=sub.url,
+                        event_name=sub.name,
+                        keep_sid=sub.id,
+                    )
+                    cleared_legacy_webhook = await _clear_legacy_webhook(
+                        principal, update_me=update_me
+                    )
+        except verified.Unavailable:
+            raise RpcError(
+                INVALID_PARAMS, "Check current delivery before changing subscriptions"
+            ) from None
         logger.info(
             "MCP events subscribe sub=%s agent=%s renew=%s ttl_ms=%d "
             "cleared_subscriptions=%s cleared_legacy_webhook=%s",
@@ -333,9 +412,7 @@ async def handle(
         )
 
     if method == "events/unsubscribe":
-        name, arguments, url, _ = _parse_common(
-            params, need_secret=False, allow_disabled=True
-        )
+        name, arguments, url, _ = _parse_common(params, need_secret=False, allow_disabled=True)
         sid = subscription_id(principal.agent_id, url, name, arguments)
         await store.delete(sid, principal.agent_id)  # idempotent, scoped to caller
         logger.info("MCP events unsubscribe sub=%s agent=%s", sid, principal.agent_name)

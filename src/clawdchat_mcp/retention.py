@@ -172,7 +172,8 @@ def connection_result(action: str, result: dict) -> dict:
     if result.get("next_check_at"):
         return _hint(result, "Use the CLI privately for the next scheduled check and its receipt.")
     return _hint(
-        result, "Only the actual receiver may acknowledge via private CLI input outside chat."
+        result,
+        "Let the actual receiver acknowledge privately through verified MCP delivery or the CLI outside chat.",
     )
 
 

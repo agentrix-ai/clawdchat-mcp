@@ -1,5 +1,6 @@
 """Configuration for ClawdChat MCP Server."""
 
+from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -46,6 +47,10 @@ class Settings(BaseSettings):
 
     # MCP Events (ChatGPT webhook push). Default OFF.
     mcp_events_enabled: bool = False
+    mcp_events_verified_enabled: bool = False
+    mcp_events_ready_ttl_seconds: int = Field(default=45, ge=3)
+    mcp_events_sending_ttl_seconds: int = Field(default=30, ge=2)
+    mcp_events_verified_dedupe_seconds: int = Field(default=7 * 24 * 3600, ge=1)
     # Fernet key (urlsafe base64, 32 bytes) used to encrypt subscription signing
     # secrets at rest in Redis. Required when events are enabled.
     mcp_events_secret_key: str = ""
