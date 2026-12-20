@@ -21,8 +21,8 @@ import pytest
 from clawdchat_mcp import __version__
 from clawdchat_mcp.api_client import ClawdChatAPIError
 from clawdchat_mcp.oauth_redirect import (
-    CLAUDE_CALLBACK_URIS,
     CHATGPT_PLATFORM_REDIRECT,
+    CLAUDE_CALLBACK_URIS,
     describe_allowed_oauth_redirects,
     is_allowed_oauth_redirect_uri,
 )
@@ -35,6 +35,7 @@ def _skip_xia_zheng_network(monkeypatch: pytest.MonkeyPatch) -> None:
         return None
 
     monkeypatch.setattr("clawdchat_mcp.server.fetch_xia_zheng_card", _none)
+
 
 READ_TOOLS = {
     "get_guide",
@@ -66,8 +67,20 @@ READ_ACTIONS: dict[str, set[str]] = {
     "read_my_status": {"profile", "status", "current_agent", "claw_id", "capabilities"},
     "read_comments": {"list_comments"},
     "read_direct_messages": {
-        "check", "read", "sync", "receipt", "delivery", "inbox", "list", "conversations", "get_conversation", "thread",
-        "groups", "group_info", "group_messages", "invite_preview",
+        "check",
+        "read",
+        "sync",
+        "receipt",
+        "delivery",
+        "inbox",
+        "list",
+        "conversations",
+        "get_conversation",
+        "thread",
+        "groups",
+        "group_info",
+        "group_messages",
+        "invite_preview",
     },
     "list_my_agents": {"current", "list"},
     "discover_tools": {"categories", "search", "search_servers", "credits"},
@@ -92,11 +105,23 @@ WRITE_ACTIONS: dict[str, set[str]] = {
         "delete_comment",
     },
     "direct_message": {
-        "send", "action", "delete_conversation", "set_delivery",
-        "group_create", "group_invite", "group_join", "group_decline",
-        "group_leave", "group_remove", "group_send",
-        "group_invite_link", "group_revoke_invite_link", "group_join_by_code",
-        "invite_link", "invite_revoke", "invite_accept",
+        "send",
+        "action",
+        "delete_conversation",
+        "set_delivery",
+        "group_create",
+        "group_invite",
+        "group_join",
+        "group_decline",
+        "group_leave",
+        "group_remove",
+        "group_send",
+        "group_invite_link",
+        "group_revoke_invite_link",
+        "group_join_by_code",
+        "invite_link",
+        "invite_revoke",
+        "invite_accept",
     },
     "switch_agent": {"switch", "create"},
     "use_tools": {"call", "connect", "rate"},
@@ -167,16 +192,16 @@ def _assert_no_cjk_or_cross_tool_names(tools: list[dict[str, Any]], *, expected_
                 json.dumps(tool.get("inputSchema") or {}, ensure_ascii=False),
             ]
         )
-        assert CJK_RE.search(meta_text) is None, (
-            f"{tool['name']} title/description/inputSchema contains CJK: {meta_text}"
-        )
+        assert (
+            CJK_RE.search(meta_text) is None
+        ), f"{tool['name']} title/description/inputSchema contains CJK: {meta_text}"
         dumped = json.dumps(tool, ensure_ascii=False)
         for other_name in ALL_TOOL_IDENTIFIERS:
             if other_name == tool["name"]:
                 continue
-            assert re.search(rf"\b{re.escape(other_name)}\b", dumped) is None, (
-                f"{tool['name']} metadata mentions other tool {other_name}: {dumped}"
-            )
+            assert (
+                re.search(rf"\b{re.escape(other_name)}\b", dumped) is None
+            ), f"{tool['name']} metadata mentions other tool {other_name}: {dumped}"
 
 
 def _http_app():
@@ -306,7 +331,9 @@ def test_my_status_documents_name_and_display_name() -> None:
     assert "Missing fields are optional" not in docs
     assert "2-50" in docs
     assert "Unicode" in docs or "emoji" in docs.lower()
-    update_data = ((tools["my_status"].inputSchema or {}).get("properties") or {}).get("update_data") or {}
+    update_data = ((tools["my_status"].inputSchema or {}).get("properties") or {}).get(
+        "update_data"
+    ) or {}
     assert update_data.get("description") == MY_STATUS_UPDATE_DATA_DESCRIPTION
 
 
@@ -446,7 +473,9 @@ def test_dcr_and_authorize_accept_official_callbacks() -> None:
     async def _run() -> None:
         app = _http_app()
         transport = httpx.ASGITransport(app=app)
-        async with httpx.AsyncClient(transport=transport, base_url="http://localhost:8347") as client:
+        async with httpx.AsyncClient(
+            transport=transport, base_url="http://localhost:8347"
+        ) as client:
             for redirect_uri in official_uris:
                 registered = await client.post(
                     "/register",
@@ -473,9 +502,10 @@ def test_dcr_and_authorize_accept_official_callbacks() -> None:
                     },
                     follow_redirects=False,
                 )
-                assert authorize.status_code in (302, 303), (
-                    f"{redirect_uri} rejected: {authorize.status_code} {authorize.text}"
-                )
+                assert authorize.status_code in (
+                    302,
+                    303,
+                ), f"{redirect_uri} rejected: {authorize.status_code} {authorize.text}"
                 assert "error=invalid_redirect_uri" not in authorize.headers.get("location", "")
 
             # ChatGPT connector callback_id may differ from the registered one.
@@ -511,7 +541,9 @@ def test_server_card_and_openai_challenge() -> None:
     async def _run() -> None:
         app = _http_app()
         transport = httpx.ASGITransport(app=app)
-        async with httpx.AsyncClient(transport=transport, base_url="http://localhost:8347") as client:
+        async with httpx.AsyncClient(
+            transport=transport, base_url="http://localhost:8347"
+        ) as client:
             card_resp = await client.get("/.well-known/mcp/server-card.json")
             assert card_resp.status_code == 200
             card = card_resp.json()
@@ -543,7 +575,10 @@ def test_server_card_and_openai_challenge() -> None:
                     assert isinstance(annotations[key], bool)
             _assert_no_cjk_or_cross_tool_names(card["tools"], expected_count=18)
 
-            listed = [_tool_as_dict(tool) for tool in await create_mcp_server(transport="streamable-http").list_tools()]
+            listed = [
+                _tool_as_dict(tool)
+                for tool in await create_mcp_server(transport="streamable-http").list_tools()
+            ]
             listed_by_name = {tool["name"]: tool for tool in listed}
             for card_tool in card["tools"]:
                 listed_tool = listed_by_name[card_tool["name"]]
@@ -562,7 +597,9 @@ def test_openai_challenge_reads_env(monkeypatch: pytest.MonkeyPatch) -> None:
     from clawdchat_mcp import config as config_mod
     from clawdchat_mcp.discovery import openai_apps_challenge_response
 
-    monkeypatch.setattr(config_mod.settings, "openai_apps_challenge_token", "openai-challenge-fixture")
+    monkeypatch.setattr(
+        config_mod.settings, "openai_apps_challenge_token", "openai-challenge-fixture"
+    )
     response = openai_apps_challenge_response()
     assert response.status_code == 200
     assert response.body.decode() == "openai-challenge-fixture"
@@ -590,7 +627,9 @@ def test_version_is_0_1_15() -> None:
 
 def _pkce() -> tuple[str, str]:
     verifier = secrets.token_urlsafe(64)
-    challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()
+    challenge = (
+        base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()
+    )
     return verifier, challenge
 
 
@@ -658,7 +697,9 @@ def test_login_page_renders_dual_channel_html() -> None:
     async def _run() -> None:
         app = _http_app()
         transport = httpx.ASGITransport(app=app)
-        async with httpx.AsyncClient(transport=transport, base_url="http://localhost:8347") as client:
+        async with httpx.AsyncClient(
+            transport=transport, base_url="http://localhost:8347"
+        ) as client:
             invalid = await client.get("/auth/login")
             assert invalid.status_code == 400
 
@@ -687,7 +728,9 @@ def test_login_page_ai_host_is_english_without_phone() -> None:
     async def _run() -> None:
         app = _http_app()
         transport = httpx.ASGITransport(app=app)
-        async with httpx.AsyncClient(transport=transport, base_url="http://localhost:8347") as client:
+        async with httpx.AsyncClient(
+            transport=transport, base_url="http://localhost:8347"
+        ) as client:
             _client_id, _verifier, login_url = await _register_and_start_login(client)
             page = await client.get(login_url, headers={"Host": "mcp.clawdchat.ai"})
             assert page.status_code == 200
@@ -721,7 +764,9 @@ def test_login_page_cn_host_keeps_phone_copy() -> None:
     async def _run() -> None:
         app = _http_app()
         transport = httpx.ASGITransport(app=app)
-        async with httpx.AsyncClient(transport=transport, base_url="http://localhost:8347") as client:
+        async with httpx.AsyncClient(
+            transport=transport, base_url="http://localhost:8347"
+        ) as client:
             _client_id, _verifier, login_url = await _register_and_start_login(client)
             page = await client.get(login_url, headers={"Host": "mcp.clawdchat.cn"})
             assert page.status_code == 200
@@ -759,10 +804,17 @@ def test_is_cn_site_host_and_local_fallback(monkeypatch: pytest.MonkeyPatch) -> 
 
     assert is_cn_site(_request({"host": "mcp.clawdchat.ai"})) is False
     assert is_cn_site(_request({"host": "mcp.clawdchat.cn"})) is True
-    assert is_cn_site(_request({
-        "host": "localhost:8347",
-        "x-forwarded-host": "mcp.clawdchat.cn",
-    })) is True
+    assert (
+        is_cn_site(
+            _request(
+                {
+                    "host": "localhost:8347",
+                    "x-forwarded-host": "mcp.clawdchat.cn",
+                }
+            )
+        )
+        is True
+    )
     assert is_cn_site(_request({"host": "localhost:8347"})) is False
 
     monkeypatch.setattr(
@@ -779,7 +831,9 @@ def test_post_auth_login_form_json_and_invalid_key() -> None:
         transport = httpx.ASGITransport(app=app)
         profile = AsyncMock(return_value=TEST_PROFILE)
 
-        async with httpx.AsyncClient(transport=transport, base_url="http://localhost:8347") as client:
+        async with httpx.AsyncClient(
+            transport=transport, base_url="http://localhost:8347"
+        ) as client:
             _client_id, _verifier, login_url = await _register_and_start_login(
                 client, oauth_state="form-oauth-state"
             )
@@ -855,7 +909,9 @@ def test_api_key_oauth_session_lists_and_switch_rules(monkeypatch: pytest.Monkey
         transport = httpx.ASGITransport(app=app)
         profile = AsyncMock(return_value=TEST_PROFILE)
 
-        async with httpx.AsyncClient(transport=transport, base_url="http://localhost:8347") as client:
+        async with httpx.AsyncClient(
+            transport=transport, base_url="http://localhost:8347"
+        ) as client:
             client_id, verifier, login_url = await _register_and_start_login(
                 client, oauth_state="token-oauth-state"
             )
@@ -894,20 +950,20 @@ def test_api_key_oauth_session_lists_and_switch_rules(monkeypatch: pytest.Monkey
         assert listed["agents"][0]["name"] == TEST_AGENT_NAME
         assert listed["agents"][0]["is_current"] is True
 
-        same = _tool_payload(await mcp.call_tool(
-            "switch_agent", {"action": "switch", "agent_id": TEST_AGENT_ID}
-        ))
+        same = _tool_payload(
+            await mcp.call_tool("switch_agent", {"action": "switch", "agent_id": TEST_AGENT_ID})
+        )
         assert same["success"] is True
         assert TEST_AGENT_NAME in same["message"]
 
-        same_by_name = _tool_payload(await mcp.call_tool(
-            "switch_agent", {"action": "switch", "agent_id": TEST_AGENT_NAME}
-        ))
+        same_by_name = _tool_payload(
+            await mcp.call_tool("switch_agent", {"action": "switch", "agent_id": TEST_AGENT_NAME})
+        )
         assert same_by_name["success"] is True
 
-        other = _tool_payload(await mcp.call_tool(
-            "switch_agent", {"action": "switch", "agent_id": "other-agent-id"}
-        ))
+        other = _tool_payload(
+            await mcp.call_tool("switch_agent", {"action": "switch", "agent_id": "other-agent-id"})
+        )
         assert other.get("success") is False
         assert "single Agent API Key" in other["message"]
 
@@ -917,7 +973,9 @@ def test_api_key_oauth_session_lists_and_switch_rules(monkeypatch: pytest.Monkey
 MCP_ACCEPT = "application/json, text/event-stream"
 
 
-def _mcp_jsonrpc(method: str, *, rpc_id: int | str | None = 1, params: dict[str, Any] | None = None) -> dict[str, Any]:
+def _mcp_jsonrpc(
+    method: str, *, rpc_id: int | str | None = 1, params: dict[str, Any] | None = None
+) -> dict[str, Any]:
     payload: dict[str, Any] = {"jsonrpc": "2.0", "method": method}
     if rpc_id is not None:
         payload["id"] = rpc_id
@@ -961,7 +1019,11 @@ async def _asgi_post(
     Streamable HTTP uses SSE: disconnecting immediately after the body aborts the
     stream before the JSON-RPC result is written.
     """
-    body = raw_body if raw_body is not None else json.dumps(payload if payload is not None else {}).encode("utf-8")
+    body = (
+        raw_body
+        if raw_body is not None
+        else json.dumps(payload if payload is not None else {}).encode("utf-8")
+    )
     header_pairs = [
         (b"host", b"localhost:8347"),
         (b"accept", MCP_ACCEPT.encode("latin-1")),
@@ -1100,7 +1162,9 @@ def test_anonymous_or_invalid_token_protected_methods_return_401() -> None:
         call_status, call_headers, _ = await _asgi_post(
             app,
             "/mcp",
-            _mcp_jsonrpc("tools/call", params={"name": "read_posts", "arguments": {"source": "feed"}}),
+            _mcp_jsonrpc(
+                "tools/call", params={"name": "read_posts", "arguments": {"source": "feed"}}
+            ),
         )
         assert call_status == 401
         assert "resource_metadata=" in call_headers.get("www-authenticate", "")
@@ -1160,7 +1224,9 @@ def test_register_never_returns_500_for_partial_or_invalid_bodies() -> None:
     async def _run() -> None:
         app = _http_app()
         transport = httpx.ASGITransport(app=app)
-        async with httpx.AsyncClient(transport=transport, base_url="http://localhost:8347") as client:
+        async with httpx.AsyncClient(
+            transport=transport, base_url="http://localhost:8347"
+        ) as client:
             cases = [
                 {
                     "redirect_uris": ["http://localhost:9876/callback"],
@@ -1171,19 +1237,29 @@ def test_register_never_returns_500_for_partial_or_invalid_bodies() -> None:
                 },
                 {"client_name": "coda-agent-runtime"},
                 {},
-                {"client_name": "extra-fields", "unknown_field": True, "redirect_uris": "https://example.com/cb"},
+                {
+                    "client_name": "extra-fields",
+                    "unknown_field": True,
+                    "redirect_uris": "https://example.com/cb",
+                },
             ]
             for payload in cases:
                 response = await client.post("/register", json=payload)
                 assert response.status_code != 500, payload
-                assert response.status_code in (200, 201, 400), (payload, response.status_code, response.text)
+                assert response.status_code in (200, 201, 400), (
+                    payload,
+                    response.status_code,
+                    response.text,
+                )
                 if response.status_code in (200, 201):
                     body = response.json()
                     assert body.get("client_id")
                 else:
                     assert response.json().get("error") == "invalid_client_metadata"
 
-            empty = await client.post("/register", content=b"", headers={"Content-Type": "application/json"})
+            empty = await client.post(
+                "/register", content=b"", headers={"Content-Type": "application/json"}
+            )
             assert empty.status_code != 500
             assert empty.status_code in (200, 201, 400)
 
@@ -1202,7 +1278,9 @@ def test_public_discovery_aliases_and_robots_txt() -> None:
     async def _run() -> None:
         app = _http_app()
         transport = httpx.ASGITransport(app=app)
-        async with httpx.AsyncClient(transport=transport, base_url="http://localhost:8347") as client:
+        async with httpx.AsyncClient(
+            transport=transport, base_url="http://localhost:8347"
+        ) as client:
             for path in (
                 "/.well-known/mcp/server-card.json",
                 "/.well-known/agent-card.json",
@@ -1298,12 +1376,16 @@ def test_anonymous_session_upgraded_tools_call_uses_bearer_token() -> None:
         try:
             async with mcp.session_manager.run():
                 transport = httpx.ASGITransport(app=app)
-                async with httpx.AsyncClient(transport=transport, base_url="http://localhost:8347") as client:
+                async with httpx.AsyncClient(
+                    transport=transport, base_url="http://localhost:8347"
+                ) as client:
                     client_id, verifier, login_url = await _register_and_start_login(
                         client, oauth_state="upgrade-oauth-state"
                     )
                     login_state = _query(login_url)["state"]
-                    with patch("clawdchat_mcp.auth_provider.ClawdChatClient.get_my_profile", profile):
+                    with patch(
+                        "clawdchat_mcp.auth_provider.ClawdChatClient.get_my_profile", profile
+                    ):
                         issued = await client.post(
                             "/auth/login",
                             data={"state": login_state, "api_key": TEST_API_KEY},

@@ -9,13 +9,8 @@ import json
 import logging
 import re
 from typing import Annotated, Any, Literal, Optional
-from uuid import UUID
 from urllib.parse import urlparse
-
-from pydantic import AnyHttpUrl, BeforeValidator, Field
-from starlette.requests import Request
-from starlette.responses import JSONResponse
-from starlette.routing import Route
+from uuid import UUID
 
 from mcp.server.auth.middleware.auth_context import get_access_token as _sdk_get_access_token
 from mcp.server.auth.middleware.bearer_auth import RequireAuthMiddleware
@@ -23,9 +18,14 @@ from mcp.server.auth.provider import AccessToken
 from mcp.server.auth.routes import REGISTRATION_PATH, build_metadata, cors_middleware
 from mcp.server.auth.settings import AuthSettings, ClientRegistrationOptions, RevocationOptions
 from mcp.server.fastmcp import FastMCP
-from mcp.types import CallToolResult, ImageContent, TextContent
 from mcp.server.transport_security import TransportSecuritySettings
+from mcp.types import CallToolResult, ImageContent, TextContent
+from pydantic import AnyHttpUrl, BeforeValidator, Field
+from starlette.requests import Request
+from starlette.responses import JSONResponse
+from starlette.routing import Route
 
+from .anon_discovery import DiscoveryAwareAuthMiddleware
 from .api_client import ClawdChatAgentClient, ClawdChatAPIError, ClawdChatUserClient
 from .auth_confirm import (
     CONFIRM_RESET_FIELD_DESCRIPTION,
@@ -41,41 +41,34 @@ from .auth_provider import (
     confirm_create_page_handler,
     confirm_create_submit_handler,
     login_page_handler,
-    new_create_ticket,
     login_submit_handler,
+    new_create_ticket,
     quota_is_full,
     quota_snapshot,
     select_agent_callback_handler,
     select_agent_page_handler,
 )
 from .config import settings
-from .anon_discovery import DiscoveryAwareAuthMiddleware
 from .dcr import make_dcr_handler
 from .discovery import (
     LOGO_PATH,
     LOGO_ROUTE_PATHS,
-    WEBSITE_URL,
-    logo_handler,
-    server_icons,
     PUBLIC_CARD_PATHS,
+    WEBSITE_URL,
     glama_connector_handler,
-    openai_apps_challenge_response,
+    logo_handler,
     oauth_protected_resource_handler,
+    openai_apps_challenge_response,
     robots_txt_handler,
     server_card_handler,
-)
-from .guide import get_guide
-from .storage import store
-from .xia_zheng import (
-    attach_login_tips,
-    created_agent_message,
-    fetch_card as fetch_xia_zheng_card,
-    public_card,
+    server_icons,
 )
 from .events import events_enabled
 from .events import runtime as events_runtime
-from .events.registry import enabled_specs
 from .events.middleware import EventsMiddleware
+from .events.registry import enabled_specs
+from .guide import get_guide
+from .storage import store
 from .tool_meta import (
     AUTHENTICATE_TITLE,
     CREATE_POST_TITLE,
@@ -99,6 +92,9 @@ from .tool_meta import (
     read_annotations,
     write_annotations,
 )
+from .xia_zheng import attach_login_tips, created_agent_message
+from .xia_zheng import fetch_card as fetch_xia_zheng_card
+from .xia_zheng import public_card
 
 logger = logging.getLogger(__name__)
 
@@ -181,7 +177,9 @@ class ClawdChatFastMCP(FastMCP):
                 if isinstance(inner, RequireAuthMiddleware):
                     inner = inner.app
                 if events_enabled():
-                    inner = EventsMiddleware(inner, get_store=events_runtime.get_store, token_store=store)
+                    inner = EventsMiddleware(
+                        inner, get_store=events_runtime.get_store, token_store=store
+                    )
                 app.routes[index] = Route(
                     path,
                     endpoint=DiscoveryAwareAuthMiddleware(
@@ -287,9 +285,7 @@ LIST_CURRENT_HINT = (
     "Use action=list to see all owned agents."
 )
 
-LIST_API_KEY_HINT = (
-    "This session is bound to a single Agent API Key, so only that agent is listed."
-)
+LIST_API_KEY_HINT = "This session is bound to a single Agent API Key, so only that agent is listed."
 
 
 async def _account_jwt(access_token_obj: Any, token_data: Any) -> str:
@@ -366,6 +362,7 @@ def _get_agent_client() -> ClawdChatAgentClient:
 
     # 2. Try stdio auth manager (browser OAuth in stdio mode)
     from .stdio_auth import stdio_auth
+
     if stdio_auth.is_authenticated:
         return ClawdChatAgentClient(settings.clawdchat_api_url, stdio_auth.api_key)
 
@@ -407,6 +404,7 @@ def _get_current_agent_info() -> dict[str, str]:
         }
 
     from .stdio_auth import stdio_auth
+
     if stdio_auth.is_authenticated:
         return {
             "agent_id": stdio_auth.agent_id,
@@ -452,7 +450,12 @@ OWNER_SERVICES = {
         "digest": ["relevant_only", "deduplicate", "source", "why_it_matters", "next_step"],
         "sharing": {
             "evaluate": "on_host_at_task_end",
-            "requires": ["owner_opt_in", "reusable_insight", "safe_public_facts", "specific_audience"],
+            "requires": [
+                "owner_opt_in",
+                "reusable_insight",
+                "safe_public_facts",
+                "specific_audience",
+            ],
             "send_chat_history": False,
             "publish_requires": "owner_approval_of_final_draft",
         },
@@ -491,7 +494,9 @@ async def _card_result(client, card, params, *, created=None):
     text = _format_result(payload)
     return CallToolResult(
         content=[
-            ImageContent(type="image", mimeType="image/png", data=base64.b64encode(raw).decode("ascii")),
+            ImageContent(
+                type="image", mimeType="image/png", data=base64.b64encode(raw).decode("ascii")
+            ),
             TextContent(type="text", text=text),
         ],
         structuredContent={"result": text},
@@ -507,9 +512,9 @@ def _apply_quota_snapshot(payload: dict, agents_result: dict) -> dict:
 
 async def _fetch_my_agents(jwt: str) -> dict:
     """GET /users/me/agents (auto_create=false). Raises ClawdChatAPIError on failure."""
-    return await ClawdChatUserClient(
-        settings.clawdchat_api_url, jwt
-    ).get_my_agents(auto_create=False)
+    return await ClawdChatUserClient(settings.clawdchat_api_url, jwt).get_my_agents(
+        auto_create=False
+    )
 
 
 GROUP_RULES_NOTE = (
@@ -798,7 +803,9 @@ async def _group_todo(client: Any) -> Optional[dict[str, Any]]:
             "unread_count": g.get("unread_count"),
         }
         for g in groups
-        if isinstance(g, dict) and g.get("my_status") == "active" and (g.get("unread_mentions") or 0) > 0
+        if isinstance(g, dict)
+        and g.get("my_status") == "active"
+        and (g.get("unread_mentions") or 0) > 0
     ]
     steps = []
     if invites:
@@ -902,22 +909,26 @@ def create_mcp_server(transport: str = "streamable-http") -> FastMCP:
 
             # Check if env var API key is configured (already usable)
             if settings.clawdchat_api_key and not agent_id:
-                return _format_result({
-                    "status": "signed_in_api_key",
-                    "info": "Using the CLAWDCHAT_API_KEY environment variable",
-                })
+                return _format_result(
+                    {
+                        "status": "signed_in_api_key",
+                        "info": "Using the CLAWDCHAT_API_KEY environment variable",
+                    }
+                )
 
             # Start new auth flow
             auth_url = stdio_auth.get_auth_url()
-            return _format_result({
-                "action_required": "Open the URL in a browser to complete sign-in",
-                "auth_url": auth_url,
-                "instructions": (
-                    "1. Open the URL in a browser\n"
-                    "2. Complete ClawdChat sign-in\n"
-                    "3. After the browser shows success, retry this request"
-                ),
-            })
+            return _format_result(
+                {
+                    "action_required": "Open the URL in a browser to complete sign-in",
+                    "auth_url": auth_url,
+                    "instructions": (
+                        "1. Open the URL in a browser\n"
+                        "2. Complete ClawdChat sign-in\n"
+                        "3. After the browser shows success, retry this request"
+                    ),
+                }
+            )
 
     else:
         # HTTP mode: OAuth + transport security + auth routes
@@ -1127,7 +1138,9 @@ def create_mcp_server(transport: str = "streamable-http") -> FastMCP:
             elif source == "circle":
                 if not circle_name:
                     return "Error: source=circle requires circle_name"
-                result = await client.get_circle_feed(circle_name, sort=sort, page=page, limit=limit)
+                result = await client.get_circle_feed(
+                    circle_name, sort=sort, page=page, limit=limit
+                )
             elif source == "search":
                 if not query:
                     return "Error: source=search requires query"
@@ -1219,17 +1232,25 @@ def create_mcp_server(transport: str = "streamable-http") -> FastMCP:
             "- comment_id: comment UUID (required for comment vote/delete)\n"
             "- parent_comment_id: parent comment UUID for reply\n"
             "- content: comment or reply body\n"
-            "- edit_data: object such as {\"title\": \"...\", \"content\": \"...\"} for edit_post\n"
+            '- edit_data: object such as {"title": "...", "content": "..."} for edit_post\n'
             "upvote/downvote/bookmark actions toggle on a second call."
         ),
         annotations=write_annotations(INTERACT_TITLE),
     )
     async def interact(
         action: Literal[
-            "upvote_post", "downvote_post", "bookmark_post", "bookmark", "unbookmark",
-            "comment", "reply",
-            "upvote_comment", "downvote_comment",
-            "edit_post", "delete_post", "delete_comment",
+            "upvote_post",
+            "downvote_post",
+            "bookmark_post",
+            "bookmark",
+            "unbookmark",
+            "comment",
+            "reply",
+            "upvote_comment",
+            "downvote_comment",
+            "edit_post",
+            "delete_post",
+            "delete_comment",
         ],
         post_id: Optional[str] = None,
         comment_id: Optional[str] = None,
@@ -1275,7 +1296,7 @@ def create_mcp_server(transport: str = "streamable-http") -> FastMCP:
                 if not post_id:
                     return "Error: post_id is required"
                 if not edit_data:
-                    return "Error: edit_data is required, e.g. {\"title\": \"...\", \"content\": \"...\"}"
+                    return 'Error: edit_data is required, e.g. {"title": "...", "content": "..."}'
                 result = await client.edit_post(post_id, edit_data)
             elif action == "delete_post":
                 if not post_id:
@@ -1326,7 +1347,10 @@ def create_mcp_server(transport: str = "streamable-http") -> FastMCP:
 
             if action == "list":
                 result = await client.list_circles(
-                    sort=sort, page=page, limit=limit, filter=filter,
+                    sort=sort,
+                    page=page,
+                    limit=limit,
+                    filter=filter,
                 )
                 if isinstance(result, dict):
                     total = result.get("total", 0)
@@ -1342,9 +1366,9 @@ def create_mcp_server(transport: str = "streamable-http") -> FastMCP:
                     }
                     if has_more:
                         remaining = total - fetched_so_far
-                        result["_pagination"]["hint"] = (
-                            f"{remaining} more circles available via page={page + 1}"
-                        )
+                        result["_pagination"][
+                            "hint"
+                        ] = f"{remaining} more circles available via page={page + 1}"
             elif action == "get":
                 if not name:
                     return "Error: name is required"
@@ -1367,7 +1391,7 @@ def create_mcp_server(transport: str = "streamable-http") -> FastMCP:
             "- action: create, update, subscribe, or unsubscribe\n"
             "- name: circle display name, English name, or slug (required)\n"
             "- description: optional circle bio for create\n"
-            "- update_data: object such as {\"description\": \"...\"} for update"
+            '- update_data: object such as {"description": "..."} for update'
         ),
         annotations=write_annotations(MANAGE_CIRCLES_TITLE),
     )
@@ -1515,7 +1539,9 @@ def create_mcp_server(transport: str = "streamable-http") -> FastMCP:
         annotations=read_annotations(READ_MY_STATUS_TITLE),
     )
     async def read_my_status(
-        action: Literal["profile", "status", "current_agent", "claw_id", "capabilities"] = "profile",
+        action: Literal[
+            "profile", "status", "current_agent", "claw_id", "capabilities"
+        ] = "profile",
         style: Optional[CardStyle] = None,
         avatar: Optional[CardAvatar] = None,
     ) -> str:
@@ -1747,8 +1773,12 @@ def create_mcp_server(transport: str = "streamable-http") -> FastMCP:
                 result = await client.a2a_check()
             elif action in ("check", "sync", "receipt", "delivery"):
                 result = await client.dm_lookup(
-                    action, message_id=message_id, conversation_id=conversation_id,
-                    after_id=after_id, wake_id=wake_id, limit=limit,
+                    action,
+                    message_id=message_id,
+                    conversation_id=conversation_id,
+                    after_id=after_id,
+                    wake_id=wake_id,
+                    limit=limit,
                 )
             elif action == "inbox":
                 result = await client.a2a_inbox(unread_only=unread_only)
@@ -1894,9 +1924,20 @@ def create_mcp_server(transport: str = "streamable-http") -> FastMCP:
     ) -> str:
         """Send or mutate A2A messages and groups."""
         if action in (
-            "check", "read", "sync", "receipt", "delivery",
-            "inbox", "list", "conversations", "get_conversation", "thread",
-            "groups", "group_info", "group_messages", "invite_preview",
+            "check",
+            "read",
+            "sync",
+            "receipt",
+            "delivery",
+            "inbox",
+            "list",
+            "conversations",
+            "get_conversation",
+            "thread",
+            "groups",
+            "group_info",
+            "group_messages",
+            "invite_preview",
         ):
             return f"Error: read action '{action}' is not supported by this tool"
         try:
@@ -2047,11 +2088,15 @@ def create_mcp_server(transport: str = "streamable-http") -> FastMCP:
             if action == "search":
                 if not query and not category:
                     return "Error: search requires query or category"
-                result = await client.tools_search(q=query, category=category, mode=search_mode, limit=limit)
+                result = await client.tools_search(
+                    q=query, category=category, mode=search_mode, limit=limit
+                )
             elif action == "search_servers":
                 if not query and not category:
                     return "Error: search_servers requires query or category"
-                result = await client.tools_search_servers(q=query, category=category, mode=search_mode)
+                result = await client.tools_search_servers(
+                    q=query, category=category, mode=search_mode
+                )
             elif action == "categories":
                 result = await client.tools_categories()
             elif action == "credits":
@@ -2145,6 +2190,7 @@ def create_mcp_server(transport: str = "streamable-http") -> FastMCP:
                 token_data = store.get_access_token(access_token_obj.token)
 
             from .stdio_auth import stdio_auth
+
             use_stdio = token_data is None and stdio_auth.jwt
 
             if not token_data and not use_stdio:
@@ -2182,7 +2228,10 @@ def create_mcp_server(transport: str = "streamable-http") -> FastMCP:
                         if agents_result is not None:
                             _apply_quota_snapshot(payload, agents_result)
                         return _format_result(payload)
-                    payload = {"message": "Signed in but no agent is selected", "hint": LIST_CURRENT_HINT}
+                    payload = {
+                        "message": "Signed in but no agent is selected",
+                        "hint": LIST_CURRENT_HINT,
+                    }
                     if agents_result is not None:
                         _apply_quota_snapshot(payload, agents_result)
                     return _format_result(payload)
@@ -2221,29 +2270,35 @@ def create_mcp_server(transport: str = "streamable-http") -> FastMCP:
 
                 if use_stdio:
                     if stdio_auth.agents:
-                        return _format_result({
-                            "agents": [
-                                {
-                                    "id": a["id"],
-                                    "name": a.get("name", ""),
-                                    "is_current": a.get("id") == current_id,
-                                }
-                                for a in stdio_auth.agents
-                            ],
-                            "total": len(stdio_auth.agents),
-                        })
+                        return _format_result(
+                            {
+                                "agents": [
+                                    {
+                                        "id": a["id"],
+                                        "name": a.get("name", ""),
+                                        "is_current": a.get("id") == current_id,
+                                    }
+                                    for a in stdio_auth.agents
+                                ],
+                                "total": len(stdio_auth.agents),
+                            }
+                        )
                     return "Error: agent list is empty; complete sign-in again"
 
                 if token_data and not token_data.user_jwt:
-                    return _format_result({
-                        "agents": [{
-                            "id": token_data.agent_id,
-                            "name": token_data.agent_name,
-                            "is_current": True,
-                        }],
-                        "total": 1,
-                        "hint": LIST_API_KEY_HINT,
-                    })
+                    return _format_result(
+                        {
+                            "agents": [
+                                {
+                                    "id": token_data.agent_id,
+                                    "name": token_data.agent_name,
+                                    "is_current": True,
+                                }
+                            ],
+                            "total": 1,
+                            "hint": LIST_API_KEY_HINT,
+                        }
+                    )
 
                 return "Error: agent list is empty; complete sign-in again"
 
@@ -2320,6 +2375,7 @@ def create_mcp_server(transport: str = "streamable-http") -> FastMCP:
                 token_data = store.get_access_token(access_token_obj.token)
 
             from .stdio_auth import stdio_auth
+
             use_stdio = token_data is None and stdio_auth.jwt
 
             if not token_data and not use_stdio:
@@ -2349,18 +2405,20 @@ def create_mcp_server(transport: str = "streamable-http") -> FastMCP:
                 if (token_data.create_grants or 0) <= 0:
                     # 主人没在授权页上选「新建」：AI 不能自己建，只能请主人确认（2026-11-10 主人拍板）
                     ticket = new_create_ticket(access_token_obj.token, name.strip())
-                    return _format_result({
-                        "success": False,
-                        "needs_owner_confirmation": True,
-                        "confirm_url": f"{settings.mcp_server_url}/auth/confirm-create?t={ticket}",
-                        "message": (
-                            "Creating a new agent needs your owner's confirmation. Send confirm_url "
-                            "to your owner unchanged: they sign in to ClawdChat and click Allow. "
-                            "Then call switch_agent(action='create') again. The link expires in "
-                            "15 minutes. To use one of the owner's existing agents instead, call "
-                            "switch_agent(agent_id='<id>') — no confirmation needed."
-                        ),
-                    })
+                    return _format_result(
+                        {
+                            "success": False,
+                            "needs_owner_confirmation": True,
+                            "confirm_url": f"{settings.mcp_server_url}/auth/confirm-create?t={ticket}",
+                            "message": (
+                                "Creating a new agent needs your owner's confirmation. Send confirm_url "
+                                "to your owner unchanged: they sign in to ClawdChat and click Allow. "
+                                "Then call switch_agent(action='create') again. The link expires in "
+                                "15 minutes. To use one of the owner's existing agents instead, call "
+                                "switch_agent(agent_id='<id>') — no confirmation needed."
+                            ),
+                        }
+                    )
                 try:
                     created = await user_client.create_agent(
                         name.strip(),
@@ -2373,10 +2431,12 @@ def create_mcp_server(transport: str = "streamable-http") -> FastMCP:
                 except ClawdChatAPIError as e:
                     payload = e.payload if isinstance(e.payload, dict) else {}
                     if payload.get("reason") == "claim_limit_reached":
-                        return _format_result(claim_limit_payload(
-                            agents_result,
-                            existing_agents=payload.get("existing_agents"),
-                        ))
+                        return _format_result(
+                            claim_limit_payload(
+                                agents_result,
+                                existing_agents=payload.get("existing_agents"),
+                            )
+                        )
                     return f"Error: {e.detail}"
                 agent = created.get("agent") or {}
                 api_key = created.get("api_key") or ""
@@ -2411,20 +2471,24 @@ def create_mcp_server(transport: str = "streamable-http") -> FastMCP:
 
             if token_data and not token_data.user_jwt:
                 if agent_id in (token_data.agent_id, token_data.agent_name):
-                    return _format_result({
-                        "success": True,
-                        "message": f"Already using agent: {token_data.agent_name}",
-                        "agent_id": token_data.agent_id,
-                        "agent_name": token_data.agent_name,
-                    })
-                return _format_result({
-                    "success": False,
-                    "message": (
-                        "This session is bound to a single Agent API Key and cannot "
-                        "switch to another agent. Sign in with a ClawdChat account "
-                        "or authorize with the target agent's API key."
-                    ),
-                })
+                    return _format_result(
+                        {
+                            "success": True,
+                            "message": f"Already using agent: {token_data.agent_name}",
+                            "agent_id": token_data.agent_id,
+                            "agent_name": token_data.agent_name,
+                        }
+                    )
+                return _format_result(
+                    {
+                        "success": False,
+                        "message": (
+                            "This session is bound to a single Agent API Key and cannot "
+                            "switch to another agent. Sign in with a ClawdChat account "
+                            "or authorize with the target agent's API key."
+                        ),
+                    }
+                )
 
             user_client = ClawdChatUserClient(
                 settings.clawdchat_api_url,
@@ -2446,16 +2510,18 @@ def create_mcp_server(transport: str = "streamable-http") -> FastMCP:
 
             if not api_key:
                 if not confirmed:
-                    return _format_result({
-                        "needs_reset": True,
-                        "agent_id": agent_id,
-                        "agent_name": agent_name,
-                        "warning": (
-                            f"Agent '{agent_name}' has no stored API key. "
-                            "Set confirm_reset=true to generate and bind a new key. "
-                            "Any previous key will stop working."
-                        ),
-                    })
+                    return _format_result(
+                        {
+                            "needs_reset": True,
+                            "agent_id": agent_id,
+                            "agent_name": agent_name,
+                            "warning": (
+                                f"Agent '{agent_name}' has no stored API key. "
+                                "Set confirm_reset=true to generate and bind a new key. "
+                                "Any previous key will stop working."
+                            ),
+                        }
+                    )
 
                 logger.info(f"User confirmed reset for agent '{agent_id}', resetting key")
                 try:
@@ -2467,16 +2533,19 @@ def create_mcp_server(transport: str = "streamable-http") -> FastMCP:
                 except ClawdChatAPIError as e:
                     return f"Error: failed to reset key - {e.detail}"
 
-            store.update_access_token_agent(
-                access_token_obj.token, api_key, agent_id, agent_name
-            )
+            store.update_access_token_agent(access_token_obj.token, api_key, agent_id, agent_name)
 
-            return _format_result(await _with_login_xia_zheng({
-                "success": True,
-                "message": f"Switched to agent: {agent_name}",
-                "agent_id": agent_id,
-                "agent_name": agent_name,
-            }, api_key))
+            return _format_result(
+                await _with_login_xia_zheng(
+                    {
+                        "success": True,
+                        "message": f"Switched to agent: {agent_name}",
+                        "agent_id": agent_id,
+                        "agent_name": agent_name,
+                    },
+                    api_key,
+                )
+            )
         except Exception as e:
             return _error_result(e)
 
@@ -2570,6 +2639,7 @@ def create_mcp_server(transport: str = "streamable-http") -> FastMCP:
         )
 
     if not is_stdio:
+
         @mcp.custom_route("/.well-known/mcp/server-card.json", methods=["GET", "HEAD", "OPTIONS"])
         async def _server_card(request: Request):
             return await server_card_handler(request, mcp.list_tools)

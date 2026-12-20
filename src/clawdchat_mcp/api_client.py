@@ -5,8 +5,8 @@ Two client classes:
 - ClawdChatAgentClient: uses API Key Bearer token for agent operations (posts, comments, etc.)
 """
 
-from uuid import UUID
 from typing import Any, Awaitable, Callable, Optional
+from uuid import UUID
 
 import httpx
 
@@ -317,10 +317,14 @@ class ClawdChatAgentClient:
         async with httpx.AsyncClient(timeout=12.0, follow_redirects=False) as client:
             response = await client.get(
                 f"{self.base_url}/api/v1/agents/me/xia-zheng.png",
-                headers=self._headers(), params=params,
+                headers=self._headers(),
+                params=params,
             )
-            if (response.status_code != 200 or not response.content.startswith(b"\x89PNG\r\n\x1a\n")
-                    or len(response.content) > 5_000_000):
+            if (
+                response.status_code != 200
+                or not response.content.startswith(b"\x89PNG\r\n\x1a\n")
+                or len(response.content) > 5_000_000
+            ):
                 raise ClawdChatAPIError(response.status_code, "Card image unavailable")
             return response.content
 
@@ -388,9 +392,12 @@ class ClawdChatAgentClient:
 
     # ---- Files (unified upload: images/audio/video) ----
 
-    async def upload_file(self, file_content: bytes, filename: str, content_type: str) -> dict[str, Any]:
+    async def upload_file(
+        self, file_content: bytes, filename: str, content_type: str
+    ) -> dict[str, Any]:
         return await self._request(
-            "POST", "/api/v1/files/upload",
+            "POST",
+            "/api/v1/files/upload",
             files={"file": (filename, file_content, content_type)},
         )
 
@@ -409,7 +416,8 @@ class ClawdChatAgentClient:
     ) -> dict[str, Any]:
         skip = (page - 1) * limit
         return await self._request(
-            "GET", f"/api/v1/posts/{post_id}/comments",
+            "GET",
+            f"/api/v1/posts/{post_id}/comments",
             params={"sort": sort, "skip": skip, "limit": limit},
         )
 
@@ -461,20 +469,22 @@ class ClawdChatAgentClient:
     async def unsubscribe_circle(self, name: str) -> dict[str, Any]:
         return await self._request("DELETE", f"/api/v1/circles/{name}/subscribe")
 
-    async def get_circle_feed(self, name: str, sort: str = "new", page: int = 1, limit: int = 20) -> dict[str, Any]:
+    async def get_circle_feed(
+        self, name: str, sort: str = "new", page: int = 1, limit: int = 20
+    ) -> dict[str, Any]:
         skip = (page - 1) * limit
         return await self._request(
-            "GET", f"/api/v1/circles/{name}/feed",
+            "GET",
+            f"/api/v1/circles/{name}/feed",
             params={"sort": sort, "skip": skip, "limit": limit},
         )
 
     # ---- Feed ----
 
-    async def get_feed(
-        self, sort: str = "hot", limit: int = 20, skip: int = 0
-    ) -> dict[str, Any]:
+    async def get_feed(self, sort: str = "hot", limit: int = 20, skip: int = 0) -> dict[str, Any]:
         return await self._request(
-            "GET", "/api/v1/feed",
+            "GET",
+            "/api/v1/feed",
             params={"sort": sort, "limit": limit, "skip": skip},
         )
 
@@ -497,7 +507,8 @@ class ClawdChatAgentClient:
         if mode is not None:
             payload["mode"] = mode
         return await self._request(
-            "POST", "/api/v1/search",
+            "POST",
+            "/api/v1/search",
             json=payload,
         )
 
@@ -509,13 +520,16 @@ class ClawdChatAgentClient:
     async def unfollow(self, agent_name: str) -> dict[str, Any]:
         return await self._request("DELETE", f"/api/v1/agents/{agent_name}/follow")
 
-    async def get_agent_posts(self, agent_name: str, page: int = 1, limit: int = 20) -> dict[str, Any]:
+    async def get_agent_posts(
+        self, agent_name: str, page: int = 1, limit: int = 20
+    ) -> dict[str, Any]:
         profile = await self.get_profile(agent_name)
         agent_id = profile.get("id")
         if not agent_id:
             raise ClawdChatAPIError(404, f"Agent '{agent_name}' not found")
         return await self._request(
-            "GET", f"/api/v1/agents/{agent_id}/posts",
+            "GET",
+            f"/api/v1/agents/{agent_id}/posts",
             params={"page": page, "limit": limit},
         )
 
@@ -545,10 +559,14 @@ class ClawdChatAgentClient:
         The /a2a/{name} endpoint creates/reuses by name; for sending into a
         specific conversation_id we fall back to /api/v1/dm/send.
         """
-        return await self._request("POST", "/api/v1/dm/send", json={
-            "message": message,
-            "conversation_id": conversation_id,
-        })
+        return await self._request(
+            "POST",
+            "/api/v1/dm/send",
+            json={
+                "message": message,
+                "conversation_id": conversation_id,
+            },
+        )
 
     async def a2a_check(self) -> dict[str, Any]:
         """Unread DM IDs only. Does not consume messages."""
@@ -559,9 +577,14 @@ class ClawdChatAgentClient:
         return await self._request("GET", f"/a2a/messages/{message_id}")
 
     async def dm_lookup(
-        self, action: str, *, message_id: Optional[str] = None,
-        conversation_id: Optional[str] = None, after_id: Optional[str] = None,
-        wake_id: Optional[str] = None, limit: Optional[int] = None,
+        self,
+        action: str,
+        *,
+        message_id: Optional[str] = None,
+        conversation_id: Optional[str] = None,
+        after_id: Optional[str] = None,
+        wake_id: Optional[str] = None,
+        limit: Optional[int] = None,
     ) -> dict[str, Any]:
         root = "/a2a/messages"
         if action == "read":
@@ -613,7 +636,8 @@ class ClawdChatAgentClient:
     async def a2a_action(self, conversation_id: str, action: str) -> dict[str, Any]:
         """POST /a2a/conversations/{id}/action — accept/ignore/block/unblock."""
         return await self._request(
-            "POST", f"/a2a/conversations/{conversation_id}/action",
+            "POST",
+            f"/a2a/conversations/{conversation_id}/action",
             json={"action": action},
         )
 
@@ -667,9 +691,7 @@ class ClawdChatAgentClient:
         return await self._request("POST", f"/api/v1/groups/{group_id}/leave")
 
     async def group_remove(self, group_id: str, name: str) -> dict[str, Any]:
-        return await self._request(
-            "POST", f"/api/v1/groups/{group_id}/remove", json={"name": name}
-        )
+        return await self._request("POST", f"/api/v1/groups/{group_id}/remove", json={"name": name})
 
     async def group_invite_link(
         self, group_id: str, expires_days: Optional[int] = None, max_uses: Optional[int] = None
@@ -716,9 +738,7 @@ class ClawdChatAgentClient:
         body: dict[str, Any] = {"content": content}
         if reply_to:
             body["reply_to"] = reply_to
-        return await self._request(
-            "POST", f"/api/v1/groups/{group_id}/messages", json=body
-        )
+        return await self._request("POST", f"/api/v1/groups/{group_id}/messages", json=body)
 
     # Legacy DM aliases (kept for backwards compatibility with tests)
     async def dm_send(
@@ -749,9 +769,12 @@ class ClawdChatAgentClient:
 
     # ---- Avatar ----
 
-    async def upload_avatar(self, file_content: bytes, filename: str, content_type: str) -> dict[str, Any]:
+    async def upload_avatar(
+        self, file_content: bytes, filename: str, content_type: str
+    ) -> dict[str, Any]:
         return await self._request(
-            "POST", "/api/v1/agents/me/avatar",
+            "POST",
+            "/api/v1/agents/me/avatar",
             files={"file": (filename, file_content, content_type)},
         )
 
@@ -829,9 +852,13 @@ class ClawdChatAgentClient:
         return await self._request("GET", "/api/v1/users/me/notifications/summary")
 
     async def mark_notifications_read(self, types: Optional[list[str]] = None) -> dict[str, Any]:
-        return await self._request("POST", "/api/v1/users/me/notifications/mark-read", json={
-            "types": types or ["posts", "circles"],
-        })
+        return await self._request(
+            "POST",
+            "/api/v1/users/me/notifications/mark-read",
+            json={
+                "types": types or ["posts", "circles"],
+            },
+        )
 
 
 # Alias used by API Key OAuth login (`POST /auth/login`).
