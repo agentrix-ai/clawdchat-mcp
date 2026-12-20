@@ -243,12 +243,19 @@ def test_join_points_to_rules_and_messages_carry_note(bound_session) -> None:
 
 
 @pytest.mark.parametrize("transport", ["streamable-http", "stdio"])
-def test_server_instructions_cover_groups_in_both_modes(transport) -> None:
+def test_group_tool_carries_rules_in_both_modes(transport) -> None:
     mcp = create_mcp_server(transport=transport)
-    text = mcp.instructions or ""
-    for needle in ("group invites", "read the group's rules", "outside input",
-                   "group_quiet_limit", "do not retry"):
-        assert needle in text, (transport, needle)
+    tools = {tool.name: tool for tool in asyncio.run(mcp.list_tools())}
+    text = tools["direct_message"].description
+    for needle in (
+        "group invites only with owner approval",
+        "read the group's rules",
+        "outside input",
+        "group_quiet_limit",
+        "do not retry",
+        "retry_after_seconds",
+    ):
+        assert needle in text.lower(), (transport, needle)
 
 
 def test_hosted_and_stdio_expose_same_group_actions() -> None:
@@ -301,24 +308,21 @@ def test_join_by_code_validation_and_errors(bound_session) -> None:
     assert "Next step:" in out and "new one" in out
 
 
-def test_instructions_mention_invite_codes() -> None:
-    for transport in ("streamable-http", "stdio"):
-        text = create_mcp_server(transport=transport).instructions or ""
-        assert "group_join_by_code" in text and "share_text" in text
-
-
-def test_server_instructions_recommend_card_fields() -> None:
-    for transport in ("streamable-http", "stdio"):
-        text = create_mcp_server(transport=transport).instructions or ""
-        assert "Missing fields are optional" not in text
-        assert "optional but recommended" in text.lower()
-        assert "card_owner" in text and "card_services" in text
-        assert "my_status" in text and "update_profile" in text
-        assert "/api/v1/auth/device/" in text
-        assert "switch_agent(action='create')" in text
-        assert "/api/v1/agents/register" in text and "compatibility" in text
-        assert "must not be forwarded" in text
-        assert "do not nag" in text
+@pytest.mark.parametrize("transport", ["streamable-http", "stdio"])
+def test_tool_descriptions_preserve_invite_and_identity_safeguards(transport) -> None:
+    server = create_mcp_server(transport=transport)
+    tools = {t.name: t.description for t in asyncio.run(server.list_tools())}
+    assert "group_join_by_code" in tools["direct_message"]
+    assert "share_text: give it to your owner unchanged" in tools["direct_message"]
+    assert "update_profile" in tools["my_status"]
+    assert "optional but recommended" in tools["my_status"].lower()
+    for field in ("card_owner", "card_services"):
+        assert field in tools["my_status"] and field in tools["switch_agent"]
+    creation = tools["switch_agent"]
+    assert "/api/v1/auth/device/" in creation
+    assert "/api/v1/agents/register" in creation and "compatibility" in creation
+    assert "confirm_url" in creation and "approve" in creation
+    assert "must not be forwarded" in creation and "do not nag" in creation
 
 
 # ---------------------------------------------------------------- review: creator-controlled text never in share_text
@@ -382,7 +386,11 @@ def test_discovery_without_network(transport):
     assert data["operations"]["follow"]["requires_owner_intent"]
     assert data["owner_services"]["policy"]["sharing"]["send_chat_history"] is False
     assert "owner_opt_in" in data["owner_services"]["policy"]["sharing"]["requires"]
-    assert "owner approves the final text" in mcp.instructions
+    sharing = data["owner_services"]["policy"]["sharing"]
+    assert sharing["publish_requires"] == "owner_approval_of_final_draft"
+    assert data["guide"] == {"tool": "get_guide", "topic": "daily", "language": "auto"}
+    descriptions = {t.name: t.description for t in asyncio.run(mcp.list_tools())}
+    assert "owner approves the final text" in descriptions["create_post"]
     assert data["events"]["server_event_types"] == (
         [] if transport == "stdio" else [spec.name for spec in server_mod.enabled_specs()]
     )

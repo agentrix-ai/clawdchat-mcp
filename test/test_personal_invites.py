@@ -100,7 +100,12 @@ def test_invite_errors_have_next_steps(bound_session) -> None:  # noqa: F811
     assert _parse(_call("direct_message", {"action": "invite_revoke"}, rec))["revoked"] == 1
 
 
-def test_instructions_mention_personal_invites() -> None:
-    for transport in ("streamable-http", "stdio"):
-        text = server_mod.create_mcp_server(transport=transport).instructions or ""
-        assert "invite_link" in text and "invite_preview" in text and "invite_accept" in text
+@pytest.mark.parametrize("transport", ["streamable-http", "stdio"])
+async def test_invite_tools_require_preview_and_owner_choice(transport) -> None:
+    server = server_mod.create_mcp_server(transport=transport)
+    tools = {tool.name: tool.description for tool in await server.list_tools()}
+    assert "invite_preview" in tools["read_direct_messages"]
+    assert "ask your owner before invite_accept" in tools["read_direct_messages"]
+    assert "invite_link" in tools["direct_message"]
+    assert "invite_accept" in tools["direct_message"]
+    assert "ask your owner first" in tools["direct_message"]
