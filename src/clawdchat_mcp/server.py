@@ -1682,13 +1682,11 @@ def create_mcp_server(transport: str = "streamable-http") -> FastMCP:
             "the latest version. Refresh on conflict. Explain cost, replacement and cancellation first. "
             "Switch requires consent=true and method: webhook with an owner-controlled HTTPS url, "
             "scheduled with optional minutes, heartbeat with an existing Skill, or mcp only with "
-            "an externally staged instance and ticket. This host cannot stage subscriptions. "
+            "an instance and ticket from a host supporting staged events/subscribe. "
             "Use site options. Stop also requires cancelling local jobs. "
             "Test is a trial, not proof. For real automatic runs (fresh run_id and skill_loaded "
             "for heartbeat), use the receiver CLI to test and acknowledge privately. "
             "Receipts are never returned here.\n"
-            "- action: update_profile (requires update_data), upload_avatar (requires avatar_path), "
-            "or delete_avatar\n"
             f"- update_data: {MY_STATUS_UPDATE_DATA_DESCRIPTION}\n"
             "- avatar_path: local image path for upload_avatar (jpeg/png/gif/webp, max 500KB)"
         ),
@@ -1940,7 +1938,9 @@ def create_mcp_server(transport: str = "streamable-http") -> FastMCP:
 
             return _format_result(result)
         except ClawdChatAPIError as e:
-            if (action == "sync" and resume) or (action == "check" and (offset or unhandled_only)):
+            if (action == "sync" and (resume or e.status_code == 409)) or (
+                action == "check" and (offset or unhandled_only)
+            ):
                 return _format_result(retention.failure(action, e) or _dm_error_result(e))
             return _dm_error_result(e)
         except Exception as e:

@@ -57,6 +57,8 @@ def patch_capabilities(lowlevel_server: Any) -> None:
 
 def wrap_lifespan(app: Any, token_store: Any) -> None:
     from .consumer import run_consumer
+    from .verified import enabled
+    from .verified_consumer import run_verified
 
     inner = app.router.lifespan_context
 
@@ -64,7 +66,9 @@ def wrap_lifespan(app: Any, token_store: Any) -> None:
     async def lifespan(a: Any):
         async with inner(a) as state:
             stop = asyncio.Event()
-            task = asyncio.create_task(run_consumer(get_redis(), get_store(), token_store, stop))
+            tasks = [asyncio.create_task(run_consumer(get_redis(), get_store(), token_store, stop))]
+            if enabled():
+                tasks.append(asyncio.create_task(run_verified(get_store(), token_store, stop)))
             logger.info("MCP events consumer started (group=%s)", settings.mcp_events_instance)
             from .delivery import mask_proxy_url, webhook_proxy_url
 
@@ -76,8 +80,8 @@ def wrap_lifespan(app: Any, token_store: Any) -> None:
                 yield state
             finally:
                 stop.set()
-                task.cancel()
-                with contextlib.suppress(BaseException):
-                    await task
+                for task in tasks:
+                    task.cancel()
+                await asyncio.gather(*tasks, return_exceptions=True)
 
     app.router.lifespan_context = lifespan

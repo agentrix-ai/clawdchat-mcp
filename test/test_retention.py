@@ -387,3 +387,11 @@ async def test_sync_conflict_and_old_cursor(mcp, api):
     result = await call(mcp, READ, "sync", **args)
     assert "resume=true" in result["next_step"] and "stale_cursor" in result["error"]
     assert api.await_count == 2
+
+
+async def test_plain_sync_conflict_also_recommends_resume(mcp, api):
+    api.side_effect = ClawdChatAPIError(409, "stale_cursor")
+    result = await call(mcp, READ, "sync", conversation_id=CID, wake_id=FIRST)
+    assert result["status_code"] == 409
+    assert "original wake_id" in result["next_step"] and "resume=true" in result["next_step"]
+    api.assert_awaited_once()
