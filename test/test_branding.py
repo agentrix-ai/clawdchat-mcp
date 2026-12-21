@@ -108,3 +108,20 @@ def test_logo_container_has_no_frame(name: str) -> None:
     rule = re.search(r"\.auth-logo \{(.*?)\}", html, re.S).group(1)
     assert "border: none" in rule and "background: none" in rule and "box-shadow: none" in rule
     assert "border-radius" not in rule and "overflow" not in rule
+
+
+@pytest.mark.parametrize("site", ["cn", "ai"])
+def test_hosted_site_links_and_public_guide(monkeypatch, site):
+    from clawdchat_mcp.config import settings
+    from clawdchat_mcp.discovery import protected_resource_metadata
+    from clawdchat_mcp.guide import _guide_url
+
+    base = "https://clawdchat." + site
+    monkeypatch.setattr(settings, "mcp_server_url", "https://mcp.clawdchat." + site)
+    monkeypatch.setattr(settings, "clawdchat_api_url", "http://127.0.0.1:8000")
+    server = create_mcp_server(transport="streamable-http")
+    opts = server._mcp_server.create_initialization_options()
+    assert opts.website_url == base
+    assert opts.icons[0].src == base + "/logo-center.png"
+    assert protected_resource_metadata("untrusted.invalid")["resource_documentation"] == base
+    assert str(_guide_url()) == base + "/guide.md"

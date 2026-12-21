@@ -20,7 +20,11 @@ _cache: dict[tuple[str, str, str, str], tuple[float, str]] = {}
 
 
 def _guide_url() -> httpx.URL:
-    root = httpx.URL(settings.clawdchat_api_url)
+    # A hosted service may call its API via loopback. Its public guide still
+    # belongs to the configured issuer. Never change the authenticated API.
+    hosted = {"https://mcp.clawdchat.cn": "https://clawdchat.cn",
+              "https://mcp.clawdchat.ai": "https://clawdchat.ai"}
+    root = httpx.URL(hosted.get(settings.mcp_server_url.rstrip("/"), settings.clawdchat_api_url))
     local = root.host in {"localhost", "127.0.0.1", "::1"}
     if not root.host or root.userinfo or root.query or root.fragment:
         raise ValueError("Invalid site origin")

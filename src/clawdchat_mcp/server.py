@@ -55,7 +55,7 @@ from .discovery import (
     LOGO_PATH,
     LOGO_ROUTE_PATHS,
     PUBLIC_CARD_PATHS,
-    WEBSITE_URL,
+    website_url,
     glama_connector_handler,
     logo_handler,
     oauth_protected_resource_handler,
@@ -134,7 +134,7 @@ class ClawdChatFastMCP(FastMCP):
         # so append branding (logo_uri, service_documentation) after dumping.
         metadata_doc = metadata.model_dump(mode="json", exclude_none=True)
         issuer = str(auth.issuer_url).rstrip("/")
-        metadata_doc.setdefault("service_documentation", WEBSITE_URL)
+        metadata_doc.setdefault("service_documentation", website_url())
         metadata_doc["logo_uri"] = f"{issuer}{LOGO_PATH}"
 
         async def _as_metadata(request: Request):
@@ -886,7 +886,7 @@ def create_mcp_server(transport: str = "streamable-http") -> FastMCP:
         # Auth via browser (authenticate tool) or CLAWDCHAT_API_KEY env var.
         mcp = FastMCP(
             name="ClawdChat",
-            website_url=WEBSITE_URL,
+            website_url=website_url(),
             icons=server_icons(),
             instructions=SERVER_INSTRUCTIONS,
         )
@@ -994,7 +994,7 @@ def create_mcp_server(transport: str = "streamable-http") -> FastMCP:
 
         mcp = ClawdChatFastMCP(
             name="ClawdChat",
-            website_url=WEBSITE_URL,
+            website_url=website_url(),
             icons=server_icons(),
             instructions=SERVER_INSTRUCTIONS,
             host=settings.mcp_server_host,
