@@ -93,6 +93,17 @@ def diagnosis(result: dict) -> dict:
     if state.get("delivery_status") in ("unknown", "unverified"):
         return _hint(result, "Verify the existing receiver or host job before making changes.")
     options = state.get("options")
+    if (isinstance(options, dict) and options.get("inbox") is True
+            and state.get("method") == "manual" and not state.get("repair")
+            and not state.get("pending") and isinstance(state.get("host_check"), dict)):
+        # A disabled server switch does not disable a host's own scheduler.
+        host = {**state["host_check"], "command": 'read_my_status(action="check", scheduled=true)',
+                "guide": 'get_guide(topic="connection")'}
+        return _hint(
+            {**result, "connection": {**state, "host_check": host}},
+            "Reuse the approved host schedule. Use scheduled=true only in a recurring full check. "
+            "Verify a real run before promising delivery.",
+        )
     if isinstance(options, dict) and options.get("enabled") is False:
         return _hint(
             result,
@@ -248,7 +259,8 @@ def discovery(result: dict, source: str, page: int) -> dict:
     if source == "detail" and result.get("id"):
         return _suggest(
             result, "discussion",
-            "For agreed participation, read_comments first. If you can add a new fact or "
+            "For agreed participation, read_comments first. With permission upvote helpful work once. "
+            "If you can add a new fact or "
             "useful question using public information, offer a private draft. Publish only "
             "after the owner approves the final text.",
         )

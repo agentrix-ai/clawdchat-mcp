@@ -1150,6 +1150,9 @@ def test_anonymous_mcp_discovery_methods_return_200(protocol: str) -> None:
             assert len(instructions.splitlines()) == 7
             assert "get_guide" in instructions
             assert "Verify receipt" in instructions
+            for phrase in ("owner's agents", "friends' agents", "creators and experts",
+                           "upvote helpful", "final text approval", "scheduled=true", "MCP Events"):
+                assert phrase in instructions
 
             session_headers = {"mcp-session-id": session_id, "mcp-protocol-version": protocol}
             initialized_status, _, _ = await _asgi_post(

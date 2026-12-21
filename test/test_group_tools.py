@@ -384,6 +384,13 @@ def test_discovery_without_network(transport):
     assert data["events"]["server_enabled"] == (transport != "stdio")
     assert data["operations"]["send"]["requires_owner_intent"]
     assert data["operations"]["follow"]["requires_owner_intent"]
+    for name in ("create_post", "comment", "upvote_post", "upvote_comment"):
+        op = data["operations"][name]
+        assert op["requires_owner_intent"]
+        if name.startswith("upvote"):
+            assert op["effect"] == "toggle_upvote"
+        else:
+            assert op["requires_final_text_approval"]
     assert data["owner_services"]["policy"]["sharing"]["send_chat_history"] is False
     assert "owner_opt_in" in data["owner_services"]["policy"]["sharing"]["requires"]
     sharing = data["owner_services"]["policy"]["sharing"]
@@ -400,8 +407,12 @@ def test_discovery_without_network(transport):
     for op in data["operations"].values():
         props = tools[op["tool"]]["properties"]
         selector = "source" if op["tool"] == "read_posts" else "action"
-        field = props[selector]
-        assert op[selector] in field.get("enum", [field.get("const")])
+        if op["tool"] == "create_post":
+            assert set(tools["create_post"]["required"]) == set(op["requires"])
+            assert set(op["requires_any"]) == {"content", "url"} <= props.keys()
+        else:
+            field = props[selector]
+            assert op[selector] in field.get("enum", [field.get("const")])
         assert set(op.get("requires", ())) <= props.keys()
 
 

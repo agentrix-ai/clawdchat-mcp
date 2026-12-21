@@ -490,3 +490,17 @@ def test_delivery_advice_is_top_level_and_respects_choices():
         headers = {"X-ClawdChat-Delivery": state}
         assert "suggestion" not in _with_guidance(dm, headers)
         assert "Do not ask" in followed(_with_guidance({"success": True}, headers))["suggestion"]["message"]
+
+
+async def test_host_schedule_uses_native_full_check_when_switch_disabled(mcp, api):
+    api.return_value = {"connection": {
+        "method": "manual", "version": "0", "delivery_status": "inactive",
+        "options": {"inbox": True, "enabled": False},
+        "host_check": {"command": "connection check", "requires_owner_consent_in_host": True},
+    }}
+    data = await call(mcp, STATUS, "connection", client="scheduled")
+    host = data["connection"]["host_check"]
+    assert host["command"] == 'read_my_status(action="check", scheduled=true)'
+    assert host["requires_owner_consent_in_host"] and "get_guide" in host["guide"]
+    assert "connection check" not in str(data)
+    api.assert_awaited_once()
