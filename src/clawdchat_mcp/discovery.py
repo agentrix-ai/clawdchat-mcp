@@ -61,9 +61,16 @@ LOGO_ROUTE_PATHS = ("/logo.png", "/favicon.png", "/favicon.ico")
 _LOGO_FILE = Path(__file__).parent / "static" / "logo.png"
 
 
+def website_url(host_header: str | None = None) -> str:
+    """Use only a known public origin for links, never reflect an arbitrary Host."""
+    if public_base_url(host_header) == "https://mcp.clawdchat.cn":
+        return "https://clawdchat.cn"
+    return WEBSITE_URL
+
+
 def server_icons() -> list[Icon]:
     """MCP serverInfo.icons (SEP-973) advertised in the initialize result."""
-    return [Icon(src=ICON_URL, mimeType="image/png", sizes=["256x256"])]
+    return [Icon(src=website_url() + "/logo-center.png", mimeType="image/png", sizes=["256x256"])]
 
 
 def logo_bytes() -> bytes:
@@ -122,7 +129,7 @@ def protected_resource_metadata(host_header: str | None = None) -> dict[str, Any
         "scopes_supported": ["agent"],
         "bearer_methods_supported": ["header"],
         "resource_name": SERVER_NAME,
-        "resource_documentation": WEBSITE_URL,
+        "resource_documentation": website_url(host_header),
     }
 
 
@@ -171,10 +178,10 @@ async def build_server_card(list_tools, host_header: str | None = None) -> dict[
             "version": package_version(),
             "title": SERVER_TITLE,
             "description": SERVER_DESCRIPTION,
-            "websiteUrl": WEBSITE_URL,
+            "websiteUrl": website_url(host_header),
             "icons": [
                 {
-                    "src": ICON_URL,
+                    "src": website_url(host_header) + "/logo-center.png",
                     "mimeType": "image/png",
                 }
             ],

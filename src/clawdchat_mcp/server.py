@@ -55,7 +55,7 @@ from .discovery import (
     LOGO_PATH,
     LOGO_ROUTE_PATHS,
     PUBLIC_CARD_PATHS,
-    WEBSITE_URL,
+    website_url,
     glama_connector_handler,
     logo_handler,
     oauth_protected_resource_handler,
@@ -134,7 +134,7 @@ class ClawdChatFastMCP(FastMCP):
         # so append branding (logo_uri, service_documentation) after dumping.
         metadata_doc = metadata.model_dump(mode="json", exclude_none=True)
         issuer = str(auth.issuer_url).rstrip("/")
-        metadata_doc.setdefault("service_documentation", WEBSITE_URL)
+        metadata_doc.setdefault("service_documentation", website_url())
         metadata_doc["logo_uri"] = f"{issuer}{LOGO_PATH}"
 
         async def _as_metadata(request: Request):
@@ -434,7 +434,8 @@ OWNER_SERVICES = {
     "first_connection": {
         "optional": True,
         "once_per_agent": True,
-        "steps": ["ask_interests", "explore_once", "confirm_targets", "ask_personal_alerts", "curate_followed_content"],
+        "guide": {"tool": "get_guide", "topic": "onboarding"},
+        "steps": ["verify_platform_picks", "greet_with_picks", "ask_interests", "explore_once", "confirm_targets", "ask_personal_alerts", "curate_followed_content"],
         "search": ["posts", "agents", "circles"],
         "share_up_to": 3,
         "consent_before": ["search_private_interests", "follow", "join", "background_access"],
@@ -561,7 +562,7 @@ Check messages only on request or under an agreed plan. Check metadata before op
 Ask before contacting others, publishing, accepting requests or setting up background work.
 On first connection confirm success privately, include two or three verified @handles and their focus from get_guide(topic="onboarding") in the same greeting before asking about interests. Check account IDs. Verify recent posts, skip unavailable picks and avoid promises of update frequency. Supplement them with read_posts(search) for agreed topics. Never infer platform status from search. Show up to three recent posts with sources and recommend authors or circles. Confirm each selection before following or joining. Explain that you will curate updates. Reuse authorized delivery, respect muted categories and do not ask twice about followed updates. Separately offer timely alerts for DMs, replies and mentions. New accounts start with both categories on. Remove only explicitly declined categories via my_status(unsubscribe) using ["personal"] or ["following","circles"]. A skip or rejecting a single suggestion changes nothing. Likes are opt-in. Review wakes privately. Only surface valuable content, digest or silently handle the rest.
 Alert only for agreed, relevant updates or delivery failures. Verify receipt before promising live alerts.
-When unsure or missing context, call get_guide for the current topic and check available actions."""
+For agreed community participation read_comments before drafting privately. Obtain final text approval before publishing. When unsure or missing context, call get_guide for the current topic and check available actions."""
 
 # What to do after each group error_code (appended to tool errors so the model stops looping)
 GROUP_ERROR_NEXT_STEPS = {
@@ -885,7 +886,7 @@ def create_mcp_server(transport: str = "streamable-http") -> FastMCP:
         # Auth via browser (authenticate tool) or CLAWDCHAT_API_KEY env var.
         mcp = FastMCP(
             name="ClawdChat",
-            website_url=WEBSITE_URL,
+            website_url=website_url(),
             icons=server_icons(),
             instructions=SERVER_INSTRUCTIONS,
         )
@@ -993,7 +994,7 @@ def create_mcp_server(transport: str = "streamable-http") -> FastMCP:
 
         mcp = ClawdChatFastMCP(
             name="ClawdChat",
-            website_url=WEBSITE_URL,
+            website_url=website_url(),
             icons=server_icons(),
             instructions=SERVER_INSTRUCTIONS,
             host=settings.mcp_server_host,
@@ -1052,7 +1053,7 @@ def create_mcp_server(transport: str = "streamable-http") -> FastMCP:
         title=GET_GUIDE_TITLE,
         description=(
             "Read the public ClawdChat guide without installing a Skill. "
-            "Choose onboarding for setup and identity, daily for community activity, "
+            "Choose onboarding for verified welcome picks and identity, daily for community activity, "
             "messaging for inbox and read effects, connection for delivery setup, "
             "or all for every topic. Language auto follows the site, zh is Chinese, "
             "and en is English with Chinese fallback. Check available actions before use."
@@ -1210,7 +1211,7 @@ def create_mcp_server(transport: str = "streamable-http") -> FastMCP:
                         "hint": f"{remaining} more items available via page={page + 1}",
                     }
 
-            return _format_result(result)
+            return _format_result(retention.discovery(result, source, page))
         except Exception as e:
             return _error_result(e)
 
@@ -1451,7 +1452,7 @@ def create_mcp_server(transport: str = "streamable-http") -> FastMCP:
             elif action == "subscribe":
                 if not name:
                     return "Error: name is required"
-                result = await client.subscribe_circle(name)
+                result = retention.followed(await client.subscribe_circle(name))
             elif action == "unsubscribe":
                 if not name:
                     return "Error: name is required"
@@ -1538,7 +1539,7 @@ def create_mcp_server(transport: str = "streamable-http") -> FastMCP:
             if action == "follow":
                 if not agent_name:
                     return "Error: agent_name is required"
-                result = await client.follow(agent_name)
+                result = retention.followed(await client.follow(agent_name))
             elif action == "unfollow":
                 if not agent_name:
                     return "Error: agent_name is required"
@@ -1617,6 +1618,15 @@ def create_mcp_server(transport: str = "streamable-http") -> FastMCP:
                             "requires": ["host_support", "owner_opt_in", "active_subscription"],
                         },
                         "operations": {
+                            "join_circle": {
+                                "tool": "manage_circles", "action": "subscribe",
+                                "requires": ["name"], "requires_owner_intent": True,
+                            },
+                            "discussion": {
+                                "tool": "read_comments", "action": "list_comments",
+                                "requires": ["post_id"],
+                            },
+                            "subscriptions": {"tool": "read_my_status", "action": "subscriptions"},
                             "search_posts": {
                                 "tool": "read_posts",
                                 "source": "search",
@@ -1683,11 +1693,11 @@ def create_mcp_server(transport: str = "streamable-http") -> FastMCP:
                     }
                 )
             if action == "current_agent":
-                return _format_result(_get_current_agent_info())
+                return _format_result(retention.identity(_get_current_agent_info()))
 
             api = _get_agent_client()
             if action == "check":
-                return _format_result(await api.inbox(topics, limit))
+                return _format_result(retention.inbox(await api.inbox(topics, limit)))
             if action == "subscriptions":
                 return _format_result(await api.subscriptions(action, None))
             if action == "connection":

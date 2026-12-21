@@ -32,8 +32,8 @@ def mcp():
     return server.create_mcp_server()
 
 
-async def call(mcp, name, action, **kw):
-    response = await mcp.call_tool(name, {"action": action, **kw})
+async def call(mcp, tool_name, action, **kw):
+    response = await mcp.call_tool(tool_name, {"action": action, **kw})
     blocks = response[0] if isinstance(response, tuple) else response
     text = blocks[0].text
     return json.loads(text) if text.startswith("{") else text
@@ -406,7 +406,39 @@ async def test_check_shared_with_cli(mcp, api):
     await call(mcp, STATUS, "subscriptions")
     api.assert_awaited_with("GET", root + "subscriptions")
     api.return_value = {"items": [{"event_id": "p"}], "has_new": True, "batch_id": "B"}
-    assert await call(mcp, STATUS, "check", topics=["dm"]) == api.return_value
+    checked = await call(mcp, STATUS, "check", topics=["dm"])
+    assert "entire batch" in checked.pop("next_step")
+    assert checked == api.return_value
     api.assert_awaited_with("GET", root + "inbox", params={"topics": "dm", "limit": 20})
     await call(mcp, UPDATE, "ack_inbox", batch_id="B")
     api.assert_awaited_with("POST", root + "inbox/ack", json={"batch_id": "B"})
+
+
+async def test_contextual_guidance(mcp, api, monkeypatch):
+    for identity in ({"bound": False}, {"error": "Invalid token"}, {"agent_id": CID, "agent_name": "test"}):
+        monkeypatch.setattr(server, "_get_current_agent_info", lambda: identity)
+        result = await call(mcp, STATUS, "current_agent")
+        assert ("onboarding" in result.get("next_step", "")) == ("agent_id" in identity)
+    api.assert_not_awaited()
+    for empty in ({"items": [], "has_new": False}, {"has_new": True, "items": [{}], "batch_id": "B"}):
+        api.return_value = empty
+        assert await call(mcp, STATUS, "check") == empty
+    for name, action, params in (("social", "follow", {"agent_name": "test"}),
+                                 ("manage_circles", "subscribe", {"name": "test"})):
+        api.return_value = {"success": True}
+        assert "once if undecided" in (await call(mcp, name, action, **params))["next_step"]
+        api.return_value = {"success": False}
+        assert await call(mcp, name, action, **params) == api.return_value
+    for args, payload, hint in (
+        ({"source": "search", "query": "ai"}, {"results": [{"id": CID}]}, "Confirm selections"),
+        ({"source": "feed"}, {"posts": []}, None),
+        ({"source": "detail", "post_id": CID}, {"id": CID}, "private draft"),
+    ):
+        api.return_value = payload
+        response = await mcp.call_tool("read_posts", args)
+        blocks = response[0] if isinstance(response, tuple) else response
+        result = json.loads(blocks[0].text)
+        if hint:
+            assert hint in result.pop("next_step")
+        assert result == payload
+    assert api.await_count == 9

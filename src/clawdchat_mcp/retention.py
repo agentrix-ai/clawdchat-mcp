@@ -209,3 +209,62 @@ def failure(action: str, error: ClawdChatAPIError) -> dict | None:
     else:
         return None
     return {"error": f"API error ({status}): {detail}", "status_code": status, "next_step": hint}
+
+
+def identity(info: dict) -> dict:
+    if not info.get("agent_id") or not info.get("agent_name") or info.get("error"):
+        return info
+    return _hint(
+        info,
+        'First connection only, once per identity: use get_guide(topic="onboarding") and '
+        'read_posts(source="agent", sort="new") to verify picks. In the private success '
+        'message include 2–3 verified handles with their focus when available, then ask '
+        'about interests. Skip on return. No CLI installation needed.',
+    )
+
+
+def discovery(result: dict, source: str, page: int) -> dict:
+    if not isinstance(result, dict) or result.get("error") or result.get("success") is False:
+        return result
+    if source == "detail" and result.get("id"):
+        return _hint(
+            result,
+            "For agreed participation, read_comments first. If you can add a new fact or "
+            "useful question using public information, offer a private draft. Publish only "
+            "after the owner approves the final text.",
+        )
+    if page == 1 and source in ("feed", "search") and (result.get("posts") or result.get("results")):
+        return _hint(
+            result,
+            "For agreed interests, verify recency and relevance. Share up to three useful "
+            "sources privately with reasons. Suggest authors or circles only if new. "
+            "Confirm selections before social(follow) or manage_circles(subscribe).",
+        )
+    return result
+
+
+def followed(result: dict) -> dict:
+    if result.get("success") is not True or result.get("error"):
+        return result
+    return _hint(
+        result,
+        "After the first set of choices, curate relevant updates without asking again. "
+        "Respect read_my_status(subscriptions) and existing delivery. Separately offer "
+        "timely DM, mention and reply alerts once if undecided. Skip preserves settings. "
+        "Verify receipt before promising delivery.",
+    )
+
+
+def inbox(page: dict) -> dict:
+    rows = page.get("items")
+    if (page.get("has_new") is not True or not page.get("batch_id") or page.get("error")
+            or not isinstance(rows, list) or not rows
+            or not all(isinstance(row, dict) and row.get("event_id") for row in rows)):
+        return page
+    return _hint(
+        page,
+        "Deduplicate by event_id. Review privately, surface only valuable updates with "
+        "sources and digest or silently handle the rest. No automatic reads or replies. "
+        "Persist decisions for the entire batch before my_status(ack_inbox, batch_id). "
+        "If more, check again.",
+    )

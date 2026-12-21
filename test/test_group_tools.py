@@ -400,7 +400,8 @@ def test_discovery_without_network(transport):
     for op in data["operations"].values():
         props = tools[op["tool"]]["properties"]
         selector = "source" if op["tool"] == "read_posts" else "action"
-        assert op[selector] in props[selector]["enum"]
+        field = props[selector]
+        assert op[selector] in field.get("enum", [field.get("const")])
         assert set(op.get("requires", ())) <= props.keys()
 
 
