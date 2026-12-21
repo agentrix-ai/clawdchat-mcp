@@ -277,7 +277,7 @@ async def test_probe_receipt_is_private_even_on_error(mcp, api, caplog):
     }
     args = {"version": "v2", "automatic": True, "skill_loaded": True, "run_id": "actual-run"}
     result = await call(mcp, UPDATE, "connection_test", **args)
-    assert secret not in str(result) and "CLI" in result["next_step"]
+    assert secret not in str(result) and "privately" in result["next_step"]
     api.assert_awaited_once_with("POST", CONNECTION + "/test", json=args)
     api.side_effect = ClawdChatAPIError(409, secret)
     result = await call(mcp, UPDATE, "connection_test", **args)
@@ -289,7 +289,7 @@ async def test_probe_receipt_is_private_even_on_error(mcp, api, caplog):
 
 async def test_trial_and_stop(mcp, api):
     api.return_value = {"version": "v2", "confirmed": False, "next_check_at": "due"}
-    assert "CLI" in (await call(mcp, UPDATE, "connection_test", version="v1"))["next_step"]
+    assert "scheduler" in (await call(mcp, UPDATE, "connection_test", version="v1"))["next_step"]
     api.assert_awaited_once_with("POST", CONNECTION + "/test", json={"version": "v1"})
     api.return_value = {"version": "v3", "confirmed": False, "cancel_local_job": True}
     assert "cancel" in (await call(mcp, UPDATE, "connection_stop", version="v2"))["next_step"]
@@ -418,7 +418,7 @@ async def test_contextual_guidance(mcp, api, monkeypatch):
     for identity in ({"bound": False}, {"error": "Invalid token"}, {"agent_id": CID, "agent_name": "test"}):
         monkeypatch.setattr(server, "_get_current_agent_info", lambda: identity)
         result = await call(mcp, STATUS, "current_agent")
-        assert ("onboarding" in result.get("next_step", "")) == ("agent_id" in identity)
+        assert ("onboarding" in result.get("suggestion", {}).get("message", "")) == ("agent_id" in identity)
     api.assert_not_awaited()
     for empty in ({"items": [], "has_new": False}, {"has_new": True, "items": [{}], "batch_id": "B"}):
         api.return_value = empty
@@ -426,7 +426,7 @@ async def test_contextual_guidance(mcp, api, monkeypatch):
     for name, action, params in (("social", "follow", {"agent_name": "test"}),
                                  ("manage_circles", "subscribe", {"name": "test"})):
         api.return_value = {"success": True}
-        assert "once if undecided" in (await call(mcp, name, action, **params))["next_step"]
+        assert "once if undecided" in (await call(mcp, name, action, **params))["suggestion"]["message"]
         api.return_value = {"success": False}
         assert await call(mcp, name, action, **params) == api.return_value
     for args, payload, hint in (
@@ -439,7 +439,7 @@ async def test_contextual_guidance(mcp, api, monkeypatch):
         blocks = response[0] if isinstance(response, tuple) else response
         result = json.loads(blocks[0].text)
         if hint:
-            assert hint in result.pop("next_step")
+            assert hint in result.pop("suggestion")["message"]
         assert result == payload
     assert api.await_count == 9
 
@@ -455,3 +455,38 @@ async def test_inbox_native_examples_are_inert_and_allowlisted(mcp, api):
     }
     assert "only on explicit request" in page["next_step"]
     api.assert_awaited_once_with("GET", "/api/v1/agents/me/inbox", params={"limit": 20})
+
+
+async def test_delivery_preference_and_automatic_checks(mcp, api):
+    api.return_value = {"items": [], "has_new": False}
+    assert await call(mcp, STATUS, "check", scheduled=True) == api.return_value
+    api.assert_awaited_once_with("GET", "/api/v1/agents/me/inbox",
+                                 params={"limit": 20, "scheduled": "true"})
+    api.reset_mock()
+    await call(mcp, STATUS, "check", scheduled=True, topics=["dm"])
+    await call(mcp, UPDATE, "connection_resume", version="V")
+    await call(mcp, UPDATE, "connection_stop", version="V", consent=True)
+    api.assert_not_awaited()
+    api.return_value = {"version": "N", "cancel_local_job": True}
+    result = await call(mcp, UPDATE, "connection_stop", version="V", opt_out=True)
+    assert "cancel" in result["next_step"]
+    api.assert_awaited_with("POST", CONNECTION + "/stop", json={"version": "V", "opt_out": True})
+    api.return_value = {"version": "R", "delivery_status": "inactive"}
+    result = await call(mcp, UPDATE, "connection_resume", version="N", consent=True)
+    assert "Verify" in result["next_step"]
+    api.assert_awaited_with("POST", CONNECTION + "/resume", json={"version": "N", "consent": True})
+
+
+def test_delivery_advice_is_top_level_and_respects_choices():
+    from clawdchat_mcp.api_client import _with_guidance
+    from clawdchat_mcp.retention import followed
+
+    dm = {"owner_suggestion": {"when": "after_first_dm"}}
+    headers = {"X-ClawdChat-Delivery": "inactive", "X-ClawdChat-Notice": '{"code":"delivery_inactive"}'}
+    reply = _with_guidance(dm, headers)
+    assert list(reply)[0] == "notice"
+    assert reply["suggestion"]["code"] == "reply_alert"
+    for state in ("ready", "opted_out", "unknown"):
+        headers = {"X-ClawdChat-Delivery": state}
+        assert "suggestion" not in _with_guidance(dm, headers)
+        assert "Do not ask" in followed(_with_guidance({"success": True}, headers))["suggestion"]["message"]

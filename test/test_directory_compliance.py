@@ -110,6 +110,7 @@ WRITE_ACTIONS: dict[str, set[str]] = {
         "ack_inbox",
         "connection_test",
         "connection_stop",
+        "connection_resume",
     },
     "interact": {
         "upvote_post",

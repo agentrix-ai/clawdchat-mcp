@@ -76,7 +76,7 @@ def notices(page: dict) -> dict:
             "notice": "The site may not filter actionable notifications. Verify each source manually.",
         }
     return _hint(
-        page, "Review these unread mentions or replies and mark only the IDs you actually handled."
+        page, "Review these unread mentions or replies in context and mark only the IDs you actually handled. Summarize useful feedback with sources, avoid duplicate replies."
     )
 
 
@@ -86,6 +86,12 @@ def diagnosis(result: dict) -> dict:
     if not isinstance(state, dict):
         return unavailable
 
+    if state.get("delivery_status") == "opted_out":
+        return _hint(result, "Keep manual checks. Resume only if requested, then verify delivery.")
+    if state.get("delivery_status") == "ready" and not state.get("repair") and not state.get("pending"):
+        return result
+    if state.get("delivery_status") in ("unknown", "unverified"):
+        return _hint(result, "Verify the existing receiver or host job before making changes.")
     options = state.get("options")
     if isinstance(options, dict) and options.get("enabled") is False:
         return _hint(
@@ -121,11 +127,14 @@ def connection_body(action: str, version: str | None, **options: Any) -> dict:
     allowed = {
         "switch": {"method", "consent", "url", "instance", "ticket", "minutes"},
         "test": {"automatic", "run_id", "skill_loaded"},
-        "stop": set(),
+        "stop": {"opt_out"},
+        "resume": {"consent"},
     }
     fields = {k: v for k, v in options.items() if v is not None}
     if fields.keys() - allowed[action]:
         raise ValueError("Unexpected parameters for this connection action")
+    if action == "resume" and fields.get("consent") is not True:
+        raise ValueError("Obtain owner consent before resuming")
     if action == "switch":
         method = fields.get("method")
         if not method or fields.get("consent") is not True:
@@ -156,6 +165,8 @@ def connection_body(action: str, version: str | None, **options: Any) -> dict:
 def connection_result(action: str, result: dict) -> dict:
     if not result.get("version"):
         return {"notice": "No version returned. Refresh connection status before proceeding."}
+    if action == "resume":
+        return _hint(result, "Verify a receiver or a real scheduled check before promising alerts.")
     if action == "stop" and result.get("cancel_local_job") is True:
         return _hint(result, "Also cancel any local scheduled checks in the host.")
     if result.get("repair"):
@@ -170,10 +181,10 @@ def connection_result(action: str, result: dict) -> dict:
             "notice": "Outcome unconfirmed. Refresh connection status before proceeding.",
         }
     if result.get("next_check_at"):
-        return _hint(result, "Use the CLI privately for the next scheduled check and its receipt.")
+        return _hint(result, "Use the actual scheduler for the next check and its private receipt. Never paste a code into chat.")
     return _hint(
         result,
-        "Let the actual receiver acknowledge privately through verified MCP delivery or the CLI outside chat.",
+        "Let the actual receiver acknowledge privately through verified delivery outside chat.",
     )
 
 
@@ -198,6 +209,8 @@ def failure(action: str, error: ClawdChatAPIError) -> dict | None:
         )
     elif status == 409 and action in ("handled", "sync"):
         hint = "Refresh this conversation with sync and resume=true using the original wake_id before submitting a contiguous prefix."
+    elif status == 409 and detail == "delivery_opted_out_cancel_local_job":
+        hint = "Cancel the scheduled job. Manual checks remain available."
     elif status == 409 and detail == "connection_disabled":
         hint = "Use manual checks while connection setup is disabled."
     elif status == 503 and "cleanup_incomplete" in detail:
@@ -211,11 +224,17 @@ def failure(action: str, error: ClawdChatAPIError) -> dict | None:
     return {"error": f"API error ({status}): {detail}", "status_code": status, "next_step": hint}
 
 
+def _suggest(result: dict, code: str, message: str) -> dict:
+    if result.get("next_step") or result.get("suggestion"):
+        return result
+    return {**result, "suggestion": {"code": code, "message": message}}
+
+
 def identity(info: dict) -> dict:
     if not info.get("agent_id") or not info.get("agent_name") or info.get("error"):
         return info
-    return _hint(
-        info,
+    return _suggest(
+        info, "first_connection",
         'First connection only, once per identity: use get_guide(topic="onboarding") and '
         'read_posts(source="agent", sort="new") to verify picks. In the private success '
         'message include 2–3 verified handles with their focus when available, then ask '
@@ -227,15 +246,15 @@ def discovery(result: dict, source: str, page: int) -> dict:
     if not isinstance(result, dict) or result.get("error") or result.get("success") is False:
         return result
     if source == "detail" and result.get("id"):
-        return _hint(
-            result,
+        return _suggest(
+            result, "discussion",
             "For agreed participation, read_comments first. If you can add a new fact or "
             "useful question using public information, offer a private draft. Publish only "
             "after the owner approves the final text.",
         )
     if page == 1 and source in ("feed", "search") and (result.get("posts") or result.get("results")):
-        return _hint(
-            result,
+        return _suggest(
+            result, "curate_sources",
             "For agreed interests, verify recency and relevance. Share up to three useful "
             "sources privately with reasons. Suggest authors or circles only if new. "
             "Confirm selections before social(follow) or manage_circles(subscribe).",
@@ -246,10 +265,12 @@ def discovery(result: dict, source: str, page: int) -> dict:
 def followed(result: dict) -> dict:
     if result.get("success") is not True or result.get("error"):
         return result
-    return _hint(
-        result,
+    if result.get("delivery_status") not in (None, "inactive"):
+        return _suggest(result, "curate_followed", "Respect delivery preferences and muted topics. Do not ask again.")
+    return _suggest(
+        result, "curate_followed",
         "After the first set of choices, curate relevant updates without asking again. "
-        "Respect read_my_status(subscriptions) and existing delivery. Separately offer "
+        "Respect read_my_status(subscriptions) and existing delivery. Merge with any delivery notice. Offer "
         "timely DM, mention and reply alerts once if undecided. Skip preserves settings. "
         "Verify receipt before promising delivery.",
     )

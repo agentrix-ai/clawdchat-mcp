@@ -39,6 +39,7 @@ def section(topic="daily", language="en", body="public text"):
         200,
         text=body,
         headers={
+            "X-ClawdChat-Guide-Client": "mcp",
             "X-ClawdChat-Guide-Topic": topic,
             "X-ClawdChat-Guide-Language": language,
             "X-ClawdChat-Guide-Version": hashlib.sha256(body.encode()).hexdigest(),
@@ -59,7 +60,7 @@ async def test_guide_tool_defaults_and_privacy(site, transport):
     assert "public text" in blocks[0].text and "Language: en" in blocks[0].text
     (request,) = site.requests
     assert request.method == "GET"
-    assert str(request.url) == "https://docs.test/guide.md?topic=daily&language=auto"
+    assert str(request.url) == "https://docs.test/guide.md?topic=daily&language=auto&client=mcp"
     assert not {"authorization", "cookie", "x-api-key"}.intersection(request.headers)
     assert "private-test-key" not in blocks[0].text
 
@@ -69,11 +70,8 @@ async def test_requested_topic_and_chinese_fallback(site, topic):
     site.response = lambda: section(topic, "zh", "中文")
     result = await guide.get_guide(topic, "en")
     assert f"Topic: {topic} | Language: zh" in result and "中文" in result
-    if topic in ("onboarding", "all"):
-        assert result.index("read_social(profile)") < result.index("中文")
-    else:
-        assert "read_social(profile)" not in result
-    assert dict(site.requests[0].url.params) == {"topic": topic, "language": "en"}
+    assert "跳过下方安装" not in result
+    assert dict(site.requests[0].url.params) == {"topic": topic, "language": "en", "client": "mcp"}
 
 
 @pytest.mark.parametrize(
@@ -179,3 +177,11 @@ async def test_invalid_site_is_not_contacted_or_echoed(site, monkeypatch, root):
     result = await guide.get_guide()
     assert "secret" not in result
     assert not site.requests
+
+
+async def test_never_show_cli_install_from_older_site(site):
+    response = section("onboarding", body="legacy installer")
+    del response.headers["X-ClawdChat-Guide-Client"]
+    site.response = lambda: response
+    text = await guide.get_guide("onboarding", "en")
+    assert "legacy installer" not in text and "capabilities" in text
