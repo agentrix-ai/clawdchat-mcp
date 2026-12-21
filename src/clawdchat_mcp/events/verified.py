@@ -18,7 +18,7 @@ from . import events_enabled, registry
 from .delivery import PostFn, safe_post, verify_callback
 from .store import Subscription, SubscriptionStore, event_instance_prefix
 
-SUPPORTED = (registry.CHAT_EVENT, registry.DM_EVENT, registry.INTERACTION_EVENT)
+SUPPORTED = (registry.INBOX_EVENT, registry.CHAT_EVENT, registry.DM_EVENT, registry.INTERACTION_EVENT)
 
 
 class Unavailable(Exception):
@@ -34,6 +34,8 @@ def fence(agent_id: str) -> str:
 
 
 def sources(names: list[str]) -> list[str]:
+    if registry.INBOX_EVENT in names and len(names) != 1:
+        raise Unavailable
     if not names or not all(n in SUPPORTED and registry.is_enabled(n) for n in names):
         raise Unavailable
     return sorted({source for n in names for source in registry.SPECS[n].source_types})
@@ -272,6 +274,8 @@ async def lease(
 
 async def live(api, row):
     state = await status(api, row.agent_id)
+    if registry.INBOX_EVENT in row.events and state.get("inbox") is not True:
+        raise Unavailable
     if state.get("method") != "mcp" or state.get("repair"):
         raise Unavailable
 

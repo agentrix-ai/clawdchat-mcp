@@ -277,6 +277,12 @@ async def test_stdio_browser_bind_retry_authenticate_passes_missing_tips(monkeyp
         assert second["status"] == "signed_in"
         assert "xia_zheng" not in second
         assert first["owner_suggestion"]["options"] == ["dm_alerts", "explore_once"]
+        flow = first["owner_suggestion"]["first_connection"]
+        assert flow["follow_includes_recommendations"] and not flow["ask_for_preset"]
+        assert flow["once_per_agent"] and flow["new_account_default"] == "all"
+        assert flow["opt_in_only"] == ["vote"] and flow["on_skip"] == "preserve"
+        assert flow["on_explicit_decline"]["followed_updates"] == ["following", "circles"]
+        assert "join" in flow["consent_before"] and flow["preserve_existing"]
         assert "owner_suggestion" not in second
         assert stdio_auth.take_login_tips_pending() is False
     finally:

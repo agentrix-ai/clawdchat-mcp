@@ -574,3 +574,22 @@ async def test_concurrent_probes_only_current_revision_is_acknowledged(site):
         assert await task == "paused"
     assert site.acks == 1
     assert await site.store.redis.get(site.key) == site.gen
+
+
+async def test_unified_verified_only(site, monkeypatch):
+    wake = registry.INBOX_EVENT
+    monkeypatch.setattr(settings, "mcp_events_types_enabled", f"{wake},{DM}")
+    assert registry.is_enabled(wake) and not registry.specs_for_source(wake)
+    with pytest.raises(RpcError):
+        await handle(SUBSCRIBE, params(wake), site.agent, site.store, post=site.post)
+    with pytest.raises(RpcError):
+        await site.stage(wake, [DM])
+    await site.activate(wake)
+    entry = site.entry(wake, event_id="wake_1", preview="private", message_id="private")
+    assert await site.consume(entry) == "paused"
+    site.state["inbox"] = True
+    assert await site.consume(entry) == "delivered"
+    assert await site.consume(entry) == "duplicate"
+    assert len(site.callbacks) == 1
+    assert site.callbacks[0]["name"] == wake and "private" not in str(site.callbacks)
+    assert await site.consume(site.entry(DM, event_id="other")) == "filtered"

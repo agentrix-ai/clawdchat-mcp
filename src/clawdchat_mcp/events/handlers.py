@@ -341,6 +341,8 @@ async def handle(
 
     if method == "events/subscribe":
         name, arguments, url, secret = _parse_common(params, need_secret=True)
+        if name == registry.INBOX_EVENT:
+            raise RpcError(INVALID_PARAMS, "Use stage=true for inbox.changed")
         ttl_ms = grant_ttl_ms(params)
         sid = subscription_id(principal.agent_id, url, name, arguments)
         await _assert_within_sub_limit(store, principal, name=name, url=url, sid=sid)
