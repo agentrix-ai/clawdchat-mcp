@@ -21,6 +21,7 @@ from ..config import settings
 PREVIEW_MAX_CHARS = 500
 
 CHAT_EVENT = "chat.message_received"
+INBOX_EVENT = "inbox.changed"
 DM_EVENT = "dm.message_received"
 FOLLOWING_EVENT = "following.post_published"
 INTERACTION_EVENT = "post.interaction"
@@ -549,7 +550,39 @@ INTERACTION_SPEC = EventSpec(
     builder=build_interaction_event,
 )
 
+
+def build_inbox_event(
+    event: StreamEvent, *, agent_name: str, arguments: Optional[dict[str, Any]] = None
+) -> dict[str, Any]:
+    return {
+        "eventId": event.event_id,
+        "name": INBOX_EVENT,
+        "timestamp": event.created_at,
+        "data": {"agent": agent_name},
+        "cursor": None,
+    }
+
+
+INBOX_SPEC = EventSpec(
+    name=INBOX_EVENT,
+    category="inbox",
+    routing=ROUTING_RECIPIENT,
+    source_types=(INBOX_EVENT,),
+    description="Verified wake only. Stage alone with stage=true. Call read_my_status(check).",
+    input_schema={"type": "object", "properties": {}, "additionalProperties": False},
+    payload_schema={
+        "type": "object",
+        "properties": {"agent": {"type": "string"}},
+        "required": ["agent"],
+        "additionalProperties": False,
+    },
+    matcher=lambda *args, **kwargs: False,  # Never use the legacy broadcast stream.
+    builder=build_inbox_event,
+)
+
+
 SPECS: dict[str, EventSpec] = {
+    INBOX_EVENT: INBOX_SPEC,
     CHAT_EVENT: CHAT_SPEC,
     DM_EVENT: DM_SPEC,
     FOLLOWING_EVENT: FOLLOWING_SPEC,
@@ -558,6 +591,7 @@ SPECS: dict[str, EventSpec] = {
 
 # Public catalog for events/list + subscribe validation. Tests may setitem extras.
 EVENTS: dict[str, dict[str, Any]] = {
+    INBOX_EVENT: INBOX_SPEC.to_public(),
     CHAT_EVENT: CHAT_EVENT_DEFINITION,
     DM_EVENT: DM_EVENT_DEFINITION,
     FOLLOWING_EVENT: FOLLOWING_EVENT_DEFINITION,
@@ -571,6 +605,8 @@ def is_registered(name: str) -> bool:
 
 def is_enabled(name: str) -> bool:
     """Whitelist applies to catalog specs; extra/test names in EVENTS stay visible."""
+    if name == INBOX_EVENT and not settings.mcp_events_verified_enabled:
+        return False
     if name in SPECS:
         return name in set(settings.mcp_events_enabled_type_names)
     return name in EVENTS
@@ -581,6 +617,8 @@ def enabled_specs() -> list[EventSpec]:
 
 
 def specs_for_source(source_type: str) -> list[EventSpec]:
+    if source_type == INBOX_EVENT:
+        return []
     return [spec for spec in enabled_specs() if source_type in spec.source_types]
 
 

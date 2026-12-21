@@ -594,6 +594,30 @@ class ClawdChatAgentClient:
             },
         )
 
+    async def inbox(self, topics: list[str] | None, limit: int) -> dict[str, Any]:
+        params = {"limit": limit}
+        if topics is not None:
+            if not topics or any(not topic or "," in topic for topic in topics):
+                raise ValueError("Use a nonempty list of category names")
+            params["topics"] = ",".join(topics)
+        return await self._request("GET", "/api/v1/agents/me/inbox", params=params)
+
+    async def subscriptions(self, action: str, topics: list[str] | None) -> dict[str, Any]:
+        url = "/api/v1/agents/me/subscriptions"
+        if action == "subscriptions":
+            return await self._request("GET", url)
+        if action not in ("subscribe", "unsubscribe") or not topics:
+            raise ValueError("Specify at least one subscription category")
+        suffix = "/remove" if action == "unsubscribe" else ""
+        return await self._request("POST", url + suffix, json={"topics": topics})
+
+    async def acknowledge_inbox(self, batch_id: str | None) -> dict[str, Any]:
+        if not batch_id:
+            raise ValueError("Pass the processed batch_id")
+        return await self._request(
+            "POST", "/api/v1/agents/me/inbox/ack", json={"batch_id": batch_id}
+        )
+
     async def connection_status(self, client: str | None = None) -> dict[str, Any]:
         if not client:
             return await self._request("GET", CONNECTION)

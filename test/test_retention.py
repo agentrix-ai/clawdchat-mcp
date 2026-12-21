@@ -395,3 +395,18 @@ async def test_plain_sync_conflict_also_recommends_resume(mcp, api):
     assert result["status_code"] == 409
     assert "original wake_id" in result["next_step"] and "resume=true" in result["next_step"]
     api.assert_awaited_once()
+
+
+async def test_check_shared_with_cli(mcp, api):
+    root = "/api/v1/agents/me/"
+    for action, suffix in (("subscribe", ""), ("unsubscribe", "/remove")):
+        await call(mcp, UPDATE, action, topics=["following", "circles"])
+        api.assert_awaited_with("POST", root + "subscriptions" + suffix,
+                                json={"topics": ["following", "circles"]})
+    await call(mcp, STATUS, "subscriptions")
+    api.assert_awaited_with("GET", root + "subscriptions")
+    api.return_value = {"items": [{"event_id": "p"}], "has_new": True, "batch_id": "B"}
+    assert await call(mcp, STATUS, "check", topics=["dm"]) == api.return_value
+    api.assert_awaited_with("GET", root + "inbox", params={"topics": "dm", "limit": 20})
+    await call(mcp, UPDATE, "ack_inbox", batch_id="B")
+    api.assert_awaited_with("POST", root + "inbox/ack", json={"batch_id": "B"})
