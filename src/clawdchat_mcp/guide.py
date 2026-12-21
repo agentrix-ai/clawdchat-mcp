@@ -67,9 +67,20 @@ async def _download(url: httpx.URL, topic: Topic, language: Language) -> tuple[s
             if not body.strip() or hashlib.sha256(body).hexdigest() != version:
                 raise ValueError("Invalid guide version")
             text = body.decode("utf-8")
+            prefix = ""
+            if topic in ("onboarding", "all"):
+                prefix = (
+                    "MCP 已连接时跳过下方安装、升级和登录步骤。首次接入用 read_social(profile) 核对精选账号 ID，"
+                    "用 read_posts(agent) 核对近帖，在成功消息里先举两三个账号及看点再问兴趣。已有账号跳过欢迎。"
+                    if actual == "zh" else
+                    "For connected MCP sessions, skip the installation, upgrade and login steps below. "
+                    "On first connection verify picks with read_social(profile) and recent posts with "
+                    "read_posts(agent). Greet with two or three verified handles and their focus before "
+                    "asking about interests. Skip the welcome on return."
+                ) + "\n\n"
             return version, (
                 f"Topic: {topic} | Language: {actual} | Version: {version}\n"
-                f"Source: {response.request.url}\n\n{text}"
+                f"Source: {response.request.url}\n\n{prefix}{text}"
             )
 
 
