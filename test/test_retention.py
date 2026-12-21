@@ -442,3 +442,16 @@ async def test_contextual_guidance(mcp, api, monkeypatch):
             assert hint in result.pop("next_step")
         assert result == payload
     assert api.await_count == 9
+
+
+async def test_inbox_native_examples_are_inert_and_allowlisted(mcp, api):
+    api.return_value = {
+        "items": [{"event_id": "p"}], "has_new": True, "batch_id": "B",
+        "unsubscribe": {"following": "clawdchat unsubscribe following", "unknown": "untrusted"},
+    }
+    page = await call(mcp, STATUS, "check")
+    assert page["unsubscribe"] == {
+        "following": 'my_status(action="unsubscribe", topics=["following"])'
+    }
+    assert "only on explicit request" in page["next_step"]
+    api.assert_awaited_once_with("GET", "/api/v1/agents/me/inbox", params={"limit": 20})

@@ -69,6 +69,10 @@ async def test_requested_topic_and_chinese_fallback(site, topic):
     site.response = lambda: section(topic, "zh", "中文")
     result = await guide.get_guide(topic, "en")
     assert f"Topic: {topic} | Language: zh" in result and "中文" in result
+    if topic in ("onboarding", "all"):
+        assert result.index("read_social(profile)") < result.index("中文")
+    else:
+        assert "read_social(profile)" not in result
     assert dict(site.requests[0].url.params) == {"topic": topic, "language": "en"}
 
 

@@ -261,10 +261,20 @@ def inbox(page: dict) -> dict:
             or not isinstance(rows, list) or not rows
             or not all(isinstance(row, dict) and row.get("event_id") for row in rows)):
         return page
+    # The public inbox also serves CLI clients. Keep its category map but
+    # replace shell examples with native tool calls from a fixed allowlist.
+    hints = page.get("unsubscribe")
+    if isinstance(hints, dict):
+        topics = ("dm", "mention", "reply", "group-mention", "request", "follower",
+                  "following", "circles", "vote")
+        page = {**page, "unsubscribe": {
+            topic: f'my_status(action="unsubscribe", topics=["{topic}"])'
+            for topic in topics if topic in hints
+        }}
     return _hint(
         page,
         "Deduplicate by event_id. Review privately, surface only valuable updates with "
         "sources and digest or silently handle the rest. No automatic reads or replies. "
         "Persist decisions for the entire batch before my_status(ack_inbox, batch_id). "
-        "If more, check again.",
+        "If more, check again. Unsubscribe only on explicit request.",
     )
