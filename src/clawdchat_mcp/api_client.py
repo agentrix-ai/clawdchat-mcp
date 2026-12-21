@@ -328,7 +328,9 @@ class ClawdChatAgentClient:
 
             async def send() -> httpx.Response:
                 headers = self._headers()
-                if not any(part in path for part in ("/me/inbox", "/me/connection", "/messages/check", "/messages/sync", "/messages/progress", "/me/subscriptions")):
+                # Identify MCP on the shared DM doorbell so it skips API-to-CLI
+                # suggestions. The backend excludes this path from interactive notices.
+                if not any(part in path for part in ("/me/inbox", "/me/connection", "/messages/sync", "/messages/progress", "/me/subscriptions")):
                     headers["X-ClawdChat-Guidance"] = "mcp"
                 if files:
                     headers.pop("Content-Type", None)
