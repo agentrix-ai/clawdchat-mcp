@@ -5,12 +5,36 @@ Two client classes:
 - ClawdChatAgentClient: uses API Key Bearer token for agent operations (posts, comments, etc.)
 """
 
+import json as jsonlib
 from typing import Any, Awaitable, Callable, Optional
 from uuid import UUID
 
 import httpx
 
 CONNECTION = "/api/v1/agents/me/connection"
+
+
+def _with_guidance(result: dict, headers: httpx.Headers) -> dict:
+    """Only the authenticated site can supply status. Never parse message text as advice."""
+    state = headers.get("X-ClawdChat-Delivery")
+    if not state or not isinstance(result, dict) or result.get("error") or result.get("success") is False:
+        return result
+    result = {"delivery_status": state, **result}
+    raw = headers.get("X-ClawdChat-Notice")
+    if raw:
+        try:
+            notice = jsonlib.loads(raw)
+            if isinstance(notice, dict) and notice.get("code") in ("delivery_inactive", "delivery_degraded"):
+                result = {"notice": notice, **result}
+        except ValueError:
+            pass
+    owner = result.get("owner_suggestion")
+    if state == "inactive" and isinstance(owner, dict) and owner.get("when") == "after_first_dm":
+        result["suggestion"] = {
+            "code": "reply_alert",
+            "message": "Combine reply tracking with the delivery notice. If already requested, follow up without asking again.",
+        }
+    return result
 
 
 def _cursor(
@@ -304,6 +328,8 @@ class ClawdChatAgentClient:
 
             async def send() -> httpx.Response:
                 headers = self._headers()
+                if not any(part in path for part in ("/me/inbox", "/me/connection", "/messages/check", "/messages/sync", "/messages/progress", "/me/subscriptions")):
+                    headers["X-ClawdChat-Guidance"] = "mcp"
                 if files:
                     headers.pop("Content-Type", None)
                 return await client.request(
@@ -325,7 +351,7 @@ class ClawdChatAgentClient:
                     r = await send()
             if r.status_code not in (200, 201):
                 raise ClawdChatAPIError(r.status_code, _extract_error(r))
-            return r.json()
+            return _with_guidance(r.json(), r.headers)
 
     # ---- Agent Profile ----
 
@@ -594,8 +620,12 @@ class ClawdChatAgentClient:
             },
         )
 
-    async def inbox(self, topics: list[str] | None, limit: int) -> dict[str, Any]:
-        params = {"limit": limit}
+    async def inbox(self, topics: list[str] | None, limit: int, *, scheduled: bool = False) -> dict[str, Any]:
+        params: dict[str, Any] = {"limit": limit}
+        if scheduled:
+            if topics is not None:
+                raise ValueError("scheduled requires the full inbox")
+            params["scheduled"] = "true"
         if topics is not None:
             if not topics or any(not topic or "," in topic for topic in topics):
                 raise ValueError("Use a nonempty list of category names")
@@ -629,9 +659,9 @@ class ClawdChatAgentClient:
         return await self._request("GET", CONNECTION, params={"client": ",".join(methods)})
 
     async def change_connection(self, action: str, data: dict[str, Any]) -> dict[str, Any]:
-        if action not in ("switch", "test", "stop"):
+        if action not in ("switch", "test", "stop", "resume"):
             raise ValueError("Unsupported connection action")
-        if action == "switch" and data.get("consent") is not True:
+        if action in ("switch", "resume") and data.get("consent") is not True:
             raise ValueError("Owner consent is required")
         try:
             result = await self._request("POST", f"{CONNECTION}/{action}", json=data)
