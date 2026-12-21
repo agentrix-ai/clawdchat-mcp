@@ -278,6 +278,7 @@ async def test_stdio_browser_bind_retry_authenticate_passes_missing_tips(monkeyp
         assert "xia_zheng" not in second
         assert first["owner_suggestion"]["options"] == ["dm_alerts", "explore_once"]
         flow = first["owner_suggestion"]["first_connection"]
+        assert flow["follow_includes_recommendations"] and not flow["ask_for_preset"]
         assert flow["once_per_agent"] and flow["new_account_default"] == "all"
         assert "join" in flow["consent_before"] and flow["preserve_existing"]
         assert "owner_suggestion" not in second
