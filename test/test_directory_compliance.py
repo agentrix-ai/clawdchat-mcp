@@ -371,6 +371,8 @@ def test_direct_message_documents_accept_and_configurable_dm_limits() -> None:
     docs = (dm.description or "") + json.dumps(dm.inputSchema or {}, ensure_ascii=False)
     assert "accept" in docs
     assert "ignore" in docs and "block" in docs and "unblock" in docs
+    assert "can_send_more" in docs and "remaining_before_reply" in docs
+    assert "dm_unreplied_cap" in docs
     assert "up to 5" not in docs.lower()
     assert "followers" in docs
     assert "message_request" in docs
