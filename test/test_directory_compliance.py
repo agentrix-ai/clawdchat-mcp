@@ -74,6 +74,7 @@ READ_ACTIONS: dict[str, set[str]] = {
         "notifications",
         "check",
         "subscriptions",
+        "inbox_test_status",
     },
     "read_comments": {"list_comments"},
     "read_direct_messages": {
@@ -108,6 +109,8 @@ WRITE_ACTIONS: dict[str, set[str]] = {
         "subscribe",
         "unsubscribe",
         "ack_inbox",
+        "inbox_test",
+        "inbox_test_receipt",
         "connection_test",
         "connection_stop",
         "connection_resume",

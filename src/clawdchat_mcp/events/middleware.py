@@ -39,7 +39,7 @@ class EventsMiddleware:
             principal = self._principal(scope)
             if principal is None:
                 raise RpcError(-32001, "Authentication required: select an agent first")
-            result = await handle(req["method"], req.get("params"), principal, self.get_store())
+            result = await handle(req["method"], req.get("params"), principal, self.get_store(), test_receiver=True)
             out = rpc_response(req_id, result=result)
         except RpcError as exc:
             out = rpc_response(req_id, error=exc)

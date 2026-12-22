@@ -643,6 +643,23 @@ class ClawdChatAgentClient:
         suffix = "/remove" if action == "unsubscribe" else ""
         return await self._request("POST", url + suffix, json={"topics": topics})
 
+    async def inbox_test_status(self) -> dict[str, Any]:
+        return await self._request("GET", "/api/v1/agents/me/inbox/test")
+
+    async def inbox_test(self, delay: int, method: str | None) -> dict[str, Any]:
+        if bool(delay) != bool(method):
+            raise ValueError("For delayed tests specify both delay_seconds and method")
+        return await self._request(
+            "POST", "/api/v1/agents/me/inbox/test",
+            json={"delay_seconds": delay, "via": method or "manual"},
+        )
+
+    async def inbox_test_receipt(self, code: str, method: str) -> dict[str, Any]:
+        return await self._request(
+            "POST", "/api/v1/agents/me/inbox/test/receipt",
+            json={"code": code, "via": method},
+        )
+
     async def acknowledge_inbox(self, batch_id: str | None) -> dict[str, Any]:
         if not batch_id:
             raise ValueError("Pass the processed batch_id")

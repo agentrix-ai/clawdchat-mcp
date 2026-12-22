@@ -559,3 +559,18 @@ async def test_dm_doorbell_identifies_mcp_without_marking_scheduled(monkeypatch)
         assert method == "GET" and url == "https://local.invalid" + CHECK
         assert kwargs["headers"]["X-ClawdChat-Guidance"] == "mcp"
         assert "scheduled" not in (kwargs["params"] or {})
+
+
+async def test_inbox_loopback(mcp, api):
+    path = "/api/v1/agents/me/inbox/test"
+    api.return_value = {"state": "queued"}
+    assert "consent" in str(await call(mcp, UPDATE, "inbox_test"))
+    api.assert_not_called()
+    assert (await call(mcp, UPDATE, "inbox_test", consent=True, method="mcp", delay_seconds=60))["state"] == "queued"
+    api.assert_awaited_with("POST", path, json={"delay_seconds": 60, "via": "mcp"})
+    await call(mcp, STATUS, "inbox_test_status")
+    api.assert_awaited_with("GET", path)
+    await call(mcp, UPDATE, "inbox_test_receipt", test_code="a"*32, method="mcp")
+    api.assert_awaited_with("POST", path+"/receipt", json={"code": "a"*32, "via": "mcp"})
+    await call(mcp, UPDATE, "inbox_test", consent=True)
+    api.assert_awaited_with("POST", path, json={"delay_seconds": 0, "via": "manual"})

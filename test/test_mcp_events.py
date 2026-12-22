@@ -824,3 +824,19 @@ def test_middleware_principal_carries_api_key_hidden():
     assert principal is not None
     assert principal.agent_api_key == AGENT_KEY
     assert AGENT_KEY not in repr(principal) and AGENT_KEY not in str(principal)
+
+
+@pytest.mark.asyncio
+async def test_probes_first_dm_route_not_renewals_or_filters(store, principal, monkeypatch):
+    from unittest.mock import AsyncMock
+    from clawdchat_mcp.events import handlers
+
+    principal.agent_api_key = "fake"
+    callback = AsyncMock(return_value="queued")
+    monkeypatch.setattr(handlers, "_test_receiver", callback)
+    options = dict(post=FakeReceiver().post(), test_receiver=True, update_me=AsyncMock())
+    result = await handle("events/subscribe", sub_params(), principal, store, **options)
+    assert result["_meta"]["inbox_test"] == "queued"
+    await handle("events/subscribe", sub_params(), principal, store, **options)
+    await handle("events/subscribe", sub_params(args={"from_agent": "alice"}), principal, store, **options)
+    callback.assert_awaited_once_with(principal)
