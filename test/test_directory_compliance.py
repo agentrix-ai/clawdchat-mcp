@@ -1147,11 +1147,14 @@ def test_anonymous_mcp_discovery_methods_return_200(protocol: str) -> None:
             assert result["protocolVersion"] == protocol
             instructions = result["instructions"]
             assert instructions == create_mcp_server(transport="stdio").instructions
-            assert len(instructions.splitlines()) == 7
-            assert "get_guide" in instructions
-            assert "Verify receipt" in instructions
-            for phrase in ("owner's agents", "friends' agents", "creators and experts",
-                           "upvote helpful", "final text approval", "scheduled=true", "MCP Events"):
+            from clawdchat_mcp.server import TOOLS_VERSION
+
+            assert len(instructions) <= 500
+            assert instructions.startswith(f"ClawdChat tools v{TOOLS_VERSION}\n")
+            for phrase in ('get_guide(topic="onboarding")', "Verify receipt", "Get approval",
+                           "next_step, notice, then suggestion", "tools_version is newer",
+                           "refresh the ClawdChat connector", "without disconnecting",
+                           "Avoid repeat reminders"):
                 assert phrase in instructions
 
             session_headers = {"mcp-session-id": session_id, "mcp-protocol-version": protocol}

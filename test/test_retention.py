@@ -414,6 +414,41 @@ async def test_check_shared_with_cli(mcp, api):
     api.assert_awaited_with("POST", root + "inbox/ack", json={"batch_id": "B"})
 
 
+async def test_tools_version_visible_to_legacy_clients(mcp, api, monkeypatch):
+    identity = {"agent_id": CID, "agent_name": "test"}
+    monkeypatch.setattr(server, "_get_current_agent_info", lambda: identity)
+    version = server.TOOLS_VERSION
+    assert mcp.instructions.splitlines()[0] == f"ClawdChat tools v{version}"
+    current = await call(mcp, STATUS, "current_agent")
+    assert current["tools_version"] == version
+    assert "tools_version" not in identity
+    caps = await call(mcp, STATUS, "capabilities")
+    assert caps["tools_version"] == version
+    assert caps["operations"]["inbox"]["action"] == "check"
+    api.assert_not_awaited()
+    api.return_value = {"status": "claimed", "notice": {"code": "delivery_inactive"}}
+    status = await call(mcp, STATUS, "status")
+    api.assert_awaited_once_with("GET", "/api/v1/agents/status")
+    assert status["tools_version"] == version and status["notice"] == api.return_value["notice"]
+    for obj in (current, status):
+        hint = obj["suggestion"]["message"]
+        assert "If your local read_my_status lacks action=check" in hint
+        assert "refresh the ClawdChat connector" in hint and "Avoid repeats" in hint
+    for obj in ({"status": "pending_claim"}, {"status": "claimed", "next_step": "repair"},
+                {"status": "claimed", "suggestion": {"code": "existing"}}):
+        api.return_value = obj
+        assert await call(mcp, STATUS, "status") == {**obj, "tools_version": version}
+    for obj in ({"error": "auth"}, {"success": False}):
+        api.return_value = obj
+        assert await call(mcp, STATUS, "status") == obj
+    for action in ("profile", "subscriptions"):
+        api.return_value = {"status": "claimed"}
+        assert await call(mcp, STATUS, action) == api.return_value
+    for scheduled in (False, True):
+        api.return_value = {"has_new": False, "items": [], "more": False}
+        assert await call(mcp, STATUS, "check", scheduled=scheduled) == api.return_value
+
+
 async def test_contextual_guidance(mcp, api, monkeypatch):
     for identity in ({"bound": False}, {"error": "Invalid token"}, {"agent_id": CID, "agent_name": "test"}):
         monkeypatch.setattr(server, "_get_current_agent_info", lambda: identity)

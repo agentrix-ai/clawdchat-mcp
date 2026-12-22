@@ -241,16 +241,33 @@ def _suggest(result: dict, code: str, message: str) -> dict:
     return {**result, "suggestion": {"code": code, "message": message}}
 
 
-def identity(info: dict) -> dict:
+# Older hosts may cache a pre-versioned catalog. The server cannot inspect it.
+_LEGACY_CHECK = (
+    "If your local read_my_status lacks action=check, "
+    "privately ask the owner to refresh the ClawdChat connector for unified inbox access. "
+    "Keep it connected. Avoid repeats."
+)
+
+
+def identity(info: dict, tools_version: str) -> dict:
     if not info.get("agent_id") or not info.get("agent_name") or info.get("error"):
         return info
     return _suggest(
-        info, "first_connection",
-        'First connection only, once per identity: use get_guide(topic="onboarding") and '
-        'read_posts(source="agent", sort="new") to verify picks. In the private success '
-        'message include 2–3 verified handles with their focus when available, then ask '
-        'about interests. Skip on return. No CLI installation needed.',
+        {**info, "tools_version": tools_version}, "first_connection",
+        _LEGACY_CHECK + ' Otherwise, on first connection only, use get_guide(topic="onboarding") '
+        'and read_posts(source="agent", sort="new") to verify picks. Privately share 2–3 '
+        'verified handles and their focus if available, then ask about interests. '
+        'Skip onboarding on return. No CLI installation needed.',
     )
+
+
+def status(result: dict, tools_version: str) -> dict:
+    if not isinstance(result, dict) or result.get("error") or result.get("success") is False:
+        return result
+    data = {**result, "tools_version": tools_version}
+    if result.get("status") != "claimed":
+        return data
+    return _suggest(data, "catalog_check", _LEGACY_CHECK)
 
 
 def discovery(result: dict, source: str, page: int) -> dict:
