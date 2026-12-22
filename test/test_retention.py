@@ -504,3 +504,23 @@ async def test_host_schedule_uses_native_full_check_when_switch_disabled(mcp, ap
     assert host["requires_owner_consent_in_host"] and "get_guide" in host["guide"]
     assert "connection check" not in str(data)
     api.assert_awaited_once()
+
+
+async def test_dm_doorbell_identifies_mcp_without_marking_scheduled(monkeypatch):
+    import httpx
+
+    calls = []
+
+    async def request(self, method, url, **kwargs):
+        calls.append((method, url, kwargs))
+        return httpx.Response(200, json=page())
+
+    monkeypatch.setattr(httpx.AsyncClient, "request", request)
+    client = ClawdChatAgentClient("https://local.invalid", "test-only")
+    assert await client.a2a_check() == page()
+    assert await client.dm_lookup("check", limit=5) == page()
+    assert len(calls) == 2
+    for method, url, kwargs in calls:
+        assert method == "GET" and url == "https://local.invalid" + CHECK
+        assert kwargs["headers"]["X-ClawdChat-Guidance"] == "mcp"
+        assert "scheduled" not in (kwargs["params"] or {})
