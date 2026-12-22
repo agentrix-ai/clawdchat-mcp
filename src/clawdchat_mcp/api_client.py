@@ -12,6 +12,7 @@ from uuid import UUID
 import httpx
 
 CONNECTION = "/api/v1/agents/me/connection"
+INBOX_CATEGORIES = "/api/v1/agents/me/inbox/categories"
 
 
 def _with_guidance(result: dict, headers: httpx.Headers) -> dict:
@@ -330,7 +331,7 @@ class ClawdChatAgentClient:
                 headers = self._headers()
                 # Identify MCP on the shared DM doorbell so it skips API-to-CLI
                 # suggestions. The backend excludes this path from interactive notices.
-                if not any(part in path for part in ("/me/inbox", "/me/connection", "/messages/sync", "/messages/progress", "/me/subscriptions")):
+                if not any(part in path for part in ("/me/inbox", "/me/connection", "/messages/sync", "/messages/progress")):
                     headers["X-ClawdChat-Guidance"] = "mcp"
                 if files:
                     headers.pop("Content-Type", None)
@@ -634,14 +635,19 @@ class ClawdChatAgentClient:
             params["topics"] = ",".join(topics)
         return await self._request("GET", "/api/v1/agents/me/inbox", params=params)
 
-    async def subscriptions(self, action: str, topics: list[str] | None) -> dict[str, Any]:
-        url = "/api/v1/agents/me/subscriptions"
-        if action == "subscriptions":
-            return await self._request("GET", url)
-        if action not in ("subscribe", "unsubscribe") or not topics:
-            raise ValueError("Specify at least one subscription category")
-        suffix = "/remove" if action == "unsubscribe" else ""
-        return await self._request("POST", url + suffix, json={"topics": topics})
+    async def inbox_categories(self) -> dict[str, Any]:
+        return await self._request("GET", INBOX_CATEGORIES)
+
+    async def update_inbox_categories(
+        self, enable: list[str] | None, disable: list[str] | None
+    ) -> dict[str, Any]:
+        if not enable and not disable:
+            raise ValueError("Specify at least one category in enable or disable")
+        # The server expands groups and rejects overlap atomically.
+        changes = {"enable": enable, "disable": disable}
+        return await self._request(
+            "PATCH", INBOX_CATEGORIES, json={k: v for k, v in changes.items() if v}
+        )
 
     async def inbox_test_status(self) -> dict[str, Any]:
         return await self._request("GET", "/api/v1/agents/me/inbox/test")
