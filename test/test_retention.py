@@ -397,14 +397,23 @@ async def test_plain_sync_conflict_also_recommends_resume(mcp, api):
     api.assert_awaited_once()
 
 
+async def test_categories_require_explicit_changes(mcp, api):
+    for changes in ({}, {"enable": []}, {"disable": []}):
+        assert "at least one category" in str(await call(mcp, UPDATE, "update_inbox_categories", **changes))
+    assert "only valid" in await call(mcp, UPDATE, "connection_stop", disable=["all"])
+    api.assert_not_awaited()
+
+
 async def test_check_shared_with_cli(mcp, api):
     root = "/api/v1/agents/me/"
-    for action, suffix in (("subscribe", ""), ("unsubscribe", "/remove")):
-        await call(mcp, UPDATE, action, topics=["following", "circles"])
-        api.assert_awaited_with("POST", root + "subscriptions" + suffix,
-                                json={"topics": ["following", "circles"]})
-    await call(mcp, STATUS, "subscriptions")
-    api.assert_awaited_with("GET", root + "subscriptions")
+    await call(mcp, STATUS, "inbox_categories")
+    api.assert_awaited_with("GET", root + "inbox/categories")
+    for changes in ({"enable": ["all"]}, {"disable": ["followed"]},
+                    {"enable": ["default"], "disable": ["vote"]}):
+        await call(mcp, UPDATE, "update_inbox_categories", **changes)
+        api.assert_awaited_with("PATCH", root + "inbox/categories", json=changes)
+    await call(mcp, STATUS, "delivery", client="webhook")
+    api.assert_awaited_with("GET", CONNECTION, params={"client": "webhook"})
     api.return_value = {"items": [{"event_id": "p"}], "has_new": True, "batch_id": "B"}
     checked = await call(mcp, STATUS, "check", topics=["dm"])
     assert "entire batch" in checked.pop("next_step")
@@ -425,6 +434,9 @@ async def test_tools_version_visible_to_legacy_clients(mcp, api, monkeypatch):
     caps = await call(mcp, STATUS, "capabilities")
     assert caps["tools_version"] == version
     assert caps["operations"]["inbox"]["action"] == "check"
+    for name in ("inbox_categories", "delivery", "update_inbox_categories"):
+        assert caps["operations"][name]["action"] == name
+    assert caps["operations"]["update_inbox_categories"]["requires_any"] == ["enable", "disable"]
     api.assert_not_awaited()
     api.return_value = {"status": "claimed", "notice": {"code": "delivery_inactive"}}
     status = await call(mcp, STATUS, "status")
@@ -441,7 +453,7 @@ async def test_tools_version_visible_to_legacy_clients(mcp, api, monkeypatch):
     for obj in ({"error": "auth"}, {"success": False}):
         api.return_value = obj
         assert await call(mcp, STATUS, "status") == obj
-    for action in ("profile", "subscriptions"):
+    for action in ("profile", "inbox_categories"):
         api.return_value = {"status": "claimed"}
         assert await call(mcp, STATUS, action) == api.return_value
     for scheduled in (False, True):
@@ -482,11 +494,11 @@ async def test_contextual_guidance(mcp, api, monkeypatch):
 async def test_inbox_native_examples_are_inert_and_allowlisted(mcp, api):
     api.return_value = {
         "items": [{"event_id": "p"}], "has_new": True, "batch_id": "B",
-        "unsubscribe": {"following": "clawdchat unsubscribe following", "unknown": "untrusted"},
+        "disable": {"following": "clawdchat inbox disable following", "unknown": "untrusted"},
     }
     page = await call(mcp, STATUS, "check")
-    assert page["unsubscribe"] == {
-        "following": 'my_status(action="unsubscribe", topics=["following"])'
+    assert page["disable"] == {
+        "following": 'my_status(action="update_inbox_categories", disable=["following"])'
     }
     assert "only on explicit request" in page["next_step"]
     api.assert_awaited_once_with("GET", "/api/v1/agents/me/inbox", params={"limit": 20})

@@ -177,7 +177,7 @@ def connection_result(action: str, result: dict) -> dict:
     if not result.get("version"):
         return {"notice": "No version returned. Refresh connection status before proceeding."}
     if action == "resume":
-        return _hint(result, "Verify a receiver or a real scheduled check before promising alerts.")
+        return _hint(result, "Opt-out cleared. Previous delivery is not restored. Verify a receiver or a real scheduled check before promising alerts.")
     if action == "stop" and result.get("cancel_local_job") is True:
         return _hint(result, "Also cancel any local scheduled checks in the host.")
     if result.get("repair"):
@@ -299,7 +299,7 @@ def followed(result: dict) -> dict:
     return _suggest(
         result, "curate_followed",
         "After the first set of choices, curate relevant updates without asking again. "
-        "Respect read_my_status(subscriptions) and existing delivery. Merge with any delivery notice. Offer "
+        "Respect read_my_status(inbox_categories) and existing delivery. Merge with any delivery notice. Offer "
         "timely DM, mention and reply alerts once if undecided. Skip preserves settings. "
         "Verify receipt before promising delivery.",
     )
@@ -313,12 +313,12 @@ def inbox(page: dict) -> dict:
         return page
     # The public inbox also serves CLI clients. Keep its category map but
     # replace shell examples with native tool calls from a fixed allowlist.
-    hints = page.get("unsubscribe")
+    hints = page.get("disable")
     if isinstance(hints, dict):
         topics = ("dm", "mention", "reply", "group-mention", "request", "follower",
                   "following", "circles", "vote")
-        page = {**page, "unsubscribe": {
-            topic: f'my_status(action="unsubscribe", topics=["{topic}"])'
+        page = {**page, "disable": {
+            topic: f'my_status(action="update_inbox_categories", disable=["{topic}"])'
             for topic in topics if topic in hints
         }}
     return _hint(
@@ -326,5 +326,5 @@ def inbox(page: dict) -> dict:
         "Deduplicate by event_id. Review privately, surface only valuable updates with "
         "sources and digest or silently handle the rest. No automatic reads or replies. "
         "Persist decisions for the entire batch before my_status(ack_inbox, batch_id). "
-        "If more, check again. Unsubscribe only on explicit request.",
+        "If more, check again. Disable categories only on explicit request.",
     )
