@@ -6,6 +6,7 @@ never name another agent, so a subscriber only ever receives its own DMs.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import time
@@ -267,6 +268,7 @@ async def handle(
     *,
     post: Optional[PostFn] = None,
     update_me: Optional[UpdateMeFn] = None,
+    test_receiver: bool = False,
 ) -> dict:
     if method == "events/list":
         return registry.list_events(
@@ -406,12 +408,19 @@ async def handle(
             cleared_subscriptions,
             cleared_legacy_webhook,
         )
-        return _subscribe_result(
+        result = _subscribe_result(
             sid,
             sub.expires_at,
             cleared_subscriptions=cleared_subscriptions,
             cleared_legacy_webhook=cleared_legacy_webhook,
         )
+
+        # The callback and identity are already verified. Never probe a renewal,
+        # staged route, filtered subscription, or an unrelated event category.
+        if (test_receiver and existing is None and principal.agent_api_key and not arguments
+                and name in (registry.DM_EVENT, registry.CHAT_EVENT)):
+            result["_meta"]["inbox_test"] = await _test_receiver(principal)
+        return result
 
     if method == "events/unsubscribe":
         name, arguments, url, _ = _parse_common(params, need_secret=False, allow_disabled=True)
@@ -433,3 +442,15 @@ def rpc_response(req_id: Any, *, result: Any = None, error: Optional[RpcError] =
     else:
         payload["result"] = result
     return json.dumps(payload, ensure_ascii=False).encode("utf-8")
+
+
+async def _test_receiver(principal: Principal) -> str:
+    from ..api_client import ClawdChatAgentClient
+
+    try:
+        client = ClawdChatAgentClient(settings.clawdchat_api_url, principal.agent_api_key)
+        test = await asyncio.wait_for(client.inbox_test(60, "mcp"), timeout=4)
+        return "queued" if test.get("state") == "queued" else "check_status"
+    except Exception:
+        # Never roll back a successful subscription or log receiver credentials.
+        return "check_status"
