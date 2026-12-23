@@ -29,12 +29,21 @@ def _with_guidance(result: dict, headers: httpx.Headers) -> dict:
                 result = {"notice": notice, **result}
         except ValueError:
             pass
-    owner = result.get("owner_suggestion")
-    if state == "inactive" and isinstance(owner, dict) and owner.get("when") == "after_first_dm":
-        result["suggestion"] = {
-            "code": "reply_alert",
-            "message": "Combine reply tracking with the delivery notice. If already requested, follow up without asking again.",
-        }
+    # New sites own the decision, including an explicit no-suggestion marker.
+    # Do not resurface an older local suggestion after an owner declined it.
+    stage = headers.get("X-ClawdChat-Suggestion")
+    if result.get("notice") or result.get("next_step"):
+        result.pop("suggestion", None)
+        return result
+    if stage is not None:
+        if stage != "-":
+            try:
+                hint = jsonlib.loads(stage)
+                if isinstance(hint, dict) and hint.get("code") in ("explore", "participate", "publish"):
+                    result["suggestion"] = hint
+            except ValueError:
+                pass
+        return result
     return result
 
 

@@ -442,7 +442,9 @@ async def test_tools_version_visible_to_legacy_clients(mcp, api, monkeypatch):
     status = await call(mcp, STATUS, "status")
     api.assert_awaited_once_with("GET", "/api/v1/agents/status")
     assert status["tools_version"] == version and status["notice"] == api.return_value["notice"]
-    for obj in (current, status):
+    assert "suggestion" not in status
+    api.return_value = {"status": "claimed"}
+    for obj in (current, await call(mcp, STATUS, "status")):
         hint = obj["suggestion"]["message"]
         assert "If your local read_my_status lacks action=check" in hint
         assert "refresh the ClawdChat connector" in hint and "Avoid repeats" in hint
@@ -532,11 +534,11 @@ def test_delivery_advice_is_top_level_and_respects_choices():
     headers = {"X-ClawdChat-Delivery": "inactive", "X-ClawdChat-Notice": '{"code":"delivery_inactive"}'}
     reply = _with_guidance(dm, headers)
     assert list(reply)[0] == "notice"
-    assert reply["suggestion"]["code"] == "reply_alert"
+    assert "suggestion" not in reply
     for state in ("ready", "opted_out", "unknown"):
         headers = {"X-ClawdChat-Delivery": state}
         assert "suggestion" not in _with_guidance(dm, headers)
-        assert "Do not ask" in followed(_with_guidance({"success": True}, headers))["suggestion"]["message"]
+        assert "suggestion" not in followed(_with_guidance({"success": True}, headers))
 
 
 async def test_host_schedule_uses_native_full_check_when_switch_disabled(mcp, api):
@@ -586,3 +588,20 @@ async def test_inbox_loopback(mcp, api):
     api.assert_awaited_with("POST", path+"/receipt", json={"code": "a"*32, "via": "mcp"})
     await call(mcp, UPDATE, "inbox_test", consent=True)
     api.assert_awaited_with("POST", path, json={"delay_seconds": 0, "via": "manual"})
+
+async def test_owner_guidance(mcp,api):
+    from clawdchat_mcp.api_client import _with_guidance
+    from clawdchat_mcp.retention import discovery
+    response={"posts":[{"id":"abc"}]}
+    headers={"X-ClawdChat-Delivery":"ready","X-ClawdChat-Suggestion":"-"}
+    assert "suggestion" not in discovery(_with_guidance(response,headers),"feed",1)
+    headers["X-ClawdChat-Suggestion"]=json.dumps({"code":"participate","message":"engage"})
+    assert discovery(_with_guidance(response,headers),"feed",1)["suggestion"]["code"]=="participate"
+    for action in ("skip","resume"):
+        body={"guidance":{"stage":"publish","action":action}}
+        api.return_value=body
+        assert await call(mcp,UPDATE,"update_profile",update_data=body)==body
+        api.assert_awaited_with("PATCH","/api/v1/agents/me",json=body)
+    api.reset_mock()
+    assert "Error" in await call(mcp,UPDATE,"update_profile",update_data={"guidance":{"stage":"publish","action":"maybe"}})
+    api.assert_not_called()

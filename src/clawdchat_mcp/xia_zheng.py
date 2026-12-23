@@ -18,6 +18,7 @@ import httpx
 PUBLIC_FIELDS = (
     "image_url",
     "requires_auth",
+    "shareable",
     "style",
     "styles",
     "avatar",
@@ -29,7 +30,7 @@ PUBLIC_FIELDS = (
 
 PUBLIC_SHARE_HINT = (
     "Show the Claw ID image in the owner's private chat first; "
-    "a public card may then be forwarded so a friend's AI can scan it."
+    "tell the owner their public card can be forwarded to friends so their AIs can scan it and connect. Do not send it for them."
 )
 PRIVATE_SHARE_HINT = (
     "Show the Claw ID image in the owner's private chat only. "
@@ -72,16 +73,13 @@ def created_agent_message(name: str, card: Optional[dict[str, Any]]) -> str:
     label = name or ""
     if isinstance(card, dict) and card.get("requires_auth"):
         share = PRIVATE_SHARE_HINT
-    elif isinstance(card, dict):
+    elif isinstance(card, dict) and card.get("shareable") is True and card.get("requires_auth") is False:
         share = PUBLIC_SHARE_HINT
     else:
         share = (
-            "Show the Claw ID in the owner's private chat first."
+            "Show the Claw ID privately. Without public visibility confirmation, it must not be forwarded."
         )
-    return (
-        f"Created and bound agent: {label}. {share} "
-        "Then offer to rename with my_status(action='update_profile')."
-    )
+    return f"Created and bound agent: {label}. {share}"
 
 
 async def fetch_card(api_url: str, api_key: str) -> Optional[dict[str, Any]]:

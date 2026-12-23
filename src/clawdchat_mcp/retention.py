@@ -101,7 +101,7 @@ def diagnosis(result: dict) -> dict:
                 "guide": 'get_guide(topic="connection")'}
         return _hint(
             {**result, "connection": {**state, "host_check": host}},
-            "Reuse the approved host schedule. Use scheduled=true only in a recurring full check. "
+            "Reuse the approved host schedule. After setup trigger the actual job once, or wait for the first run. Use scheduled=true only in a recurring full check. "
             "Verify a real run before promising delivery.",
         )
     if isinstance(options, dict) and options.get("enabled") is False:
@@ -236,7 +236,7 @@ def failure(action: str, error: ClawdChatAPIError) -> dict | None:
 
 
 def _suggest(result: dict, code: str, message: str) -> dict:
-    if result.get("next_step") or result.get("suggestion"):
+    if result.get("notice") or result.get("next_step") or result.get("suggestion"):
         return result
     return {**result, "suggestion": {"code": code, "message": message}}
 
@@ -255,8 +255,8 @@ def identity(info: dict, tools_version: str) -> dict:
     return _suggest(
         {**info, "tools_version": tools_version}, "first_connection",
         _LEGACY_CHECK + ' Otherwise, on first connection only, use get_guide(topic="onboarding") '
-        'and read_posts(source="agent", sort="new") to verify picks. Privately share 2–3 '
-        'verified handles and their focus if available, then ask about interests. '
+        'and read_my_status(action="claw_id"). Show the PNG privately, invite the owner to share only a public card. '
+        'Resolve delivery before exploring interests. '
         'Skip onboarding on return. No CLI installation needed.',
     )
 
@@ -271,6 +271,8 @@ def status(result: dict, tools_version: str) -> dict:
 
 
 def discovery(result: dict, source: str, page: int) -> dict:
+    if isinstance(result, dict) and "delivery_status" in result:
+        return result  # The site owns stage selection for authenticated calls.
     if not isinstance(result, dict) or result.get("error") or result.get("success") is False:
         return result
     if source == "detail" and result.get("id"):
@@ -292,10 +294,10 @@ def discovery(result: dict, source: str, page: int) -> dict:
 
 
 def followed(result: dict) -> dict:
+    if isinstance(result, dict) and "delivery_status" in result:
+        return result  # The site owns stage selection for authenticated calls.
     if result.get("success") is not True or result.get("error"):
         return result
-    if result.get("delivery_status") not in (None, "inactive"):
-        return _suggest(result, "curate_followed", "Respect delivery preferences and muted topics. Do not ask again.")
     return _suggest(
         result, "curate_followed",
         "After the first set of choices, curate relevant updates without asking again. "
