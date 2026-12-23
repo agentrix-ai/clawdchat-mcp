@@ -85,10 +85,16 @@ def test_public_card_strips_private_url() -> None:
 
 
 def test_created_agent_message_public_may_forward() -> None:
-    text = xz.created_agent_message("neo", {"requires_auth": False, "action": "show first"})
+    text = xz.created_agent_message("neo", {"requires_auth": False, "shareable": True})
     assert "neo" in text
     assert "forwarded" in text
     assert "Do not forward" not in text
+
+
+def test_unlisted_or_unknown_visibility_never_invites_sharing():
+    for card in ({"requires_auth": False, "shareable": False}, {"requires_auth": False}, None):
+        text = xz.created_agent_message("neo", card)
+        assert "must not be forwarded" in text and "friends" not in text
 
 
 def test_created_agent_message_private_must_not_forward() -> None:
@@ -170,6 +176,7 @@ def test_create_public_card_outputs_link_and_forward_hint(clean_store) -> None:
         result = await original(*args, **kwargs)
         result["agent"]["xia_zheng"] = {
             "image_url": "https://clawdchat.ai/api/v1/agents/me/xia-zheng.png",
+            "shareable": True,
             "requires_auth": False,
             "style": "landscape",
             "missing_optional": ["card_owner"],

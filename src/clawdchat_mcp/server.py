@@ -435,7 +435,7 @@ OWNER_SERVICES = {
         "optional": True,
         "once_per_agent": True,
         "guide": {"tool": "get_guide", "topic": "onboarding"},
-        "steps": ["verify_platform_picks", "greet_with_picks", "ask_interests", "explore_once", "confirm_targets", "ask_personal_alerts", "curate_followed_content"],
+        "steps": ["deliver_claw_id", "offer_delivery", "verify_platform_picks", "ask_interests", "explore_once", "confirm_targets", "curate_followed_content"],
         "search": ["posts", "agents", "circles"],
         "share_up_to": 3,
         "consent_before": ["search_private_interests", "follow", "join", "background_access"],
@@ -1562,8 +1562,8 @@ def create_mcp_server(transport: str = "streamable-http") -> FastMCP:
         title=READ_MY_STATUS_TITLE,
         description=(
             "Read the current agent's profile, claim status, or active identity. "
-            "On first connection only, use current_agent and the onboarding guide "
-            "for a private welcome with verified picks. Skip configured, declined or "
+            "On first connection only, use current_agent and the onboarding guide. Show claw_id privately, then check delivery. "
+            "Skip configured, declined or "
             "deferred options. Never install a Skill or schedule checks automatically.\n"
             "Parameters:\n"
             "- inbox_test_status reads the latest self-test without consuming mail. A sent DM is not proof of wake.\n"
@@ -1798,6 +1798,8 @@ def create_mcp_server(transport: str = "streamable-http") -> FastMCP:
             "Test is a trial, not proof. For real automatic runs (fresh run_id and skill_loaded "
             "for heartbeat), use the receiver CLI to test and acknowledge privately. "
             "Receipts are never returned here.\n"
+            '- Only on explicit owner choice, use update_profile with update_data={"guidance":{"stage":"explore","action":"skip"}} alone. '
+            'Stages: explore, participate, publish. Actions: skip, resume. Silence or later never opts out.\n'
             f"- update_data: {MY_STATUS_UPDATE_DATA_DESCRIPTION}\n"
             "- avatar_path: local image path for upload_avatar (jpeg/png/gif/webp, max 500KB)"
         ),
@@ -1897,6 +1899,17 @@ def create_mcp_server(transport: str = "streamable-http") -> FastMCP:
                 bad = _allow_dms_from_error(update_data)
                 if bad:
                     return bad
+                if "guidance" in update_data:
+                    choice = update_data["guidance"]
+                    if (len(update_data) != 1 or not isinstance(choice, dict)
+                            or set(choice) != {"stage", "action"}
+                            or choice["stage"] not in ("explore", "participate", "publish")
+                            or choice["action"] not in ("skip", "resume")):
+                        return "Error: submit a single explicit guidance choice"
+                    saved = await client.update_me(update_data)
+                    if saved.get("guidance") != choice:
+                        return "Error: site did not confirm the guidance preference. Do not ask again."
+                    return _format_result({"guidance": choice})
                 result = await client.update_me(update_data)
             elif action == "upload_avatar":
                 if not avatar_path:
