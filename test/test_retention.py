@@ -605,3 +605,86 @@ async def test_owner_guidance(mcp,api):
     api.reset_mock()
     assert "Error" in await call(mcp,UPDATE,"update_profile",update_data={"guidance":{"stage":"publish","action":"maybe"}})
     api.assert_not_called()
+
+
+async def test_cached_catalog_with_check_but_no_categories(mcp, api, monkeypatch):
+    monkeypatch.setattr(server, "_get_current_agent_info", lambda: {"agent_id": CID, "agent_name": "a"})
+    api.return_value = {"status": "claimed"}
+    for action in ("current_agent", "status"):
+        result = await call(mcp, STATUS, action)
+        hint = result["suggestion"]["message"]
+        assert "lacks action=check or inbox_categories" in hint
+        assert "refresh tools" in hint
+        assert "once per version" in hint
+    api.assert_awaited_once_with("GET", "/api/v1/agents/status")
+
+
+@pytest.mark.parametrize("action", ["profile", "status", "update_profile"])
+async def test_handle_refresh_from_matching_self_response(mcp, api, monkeypatch, action):
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    current = SimpleNamespace(agent_id=CID, agent_name="old", refresh_token="rt")
+    paired = SimpleNamespace(agent_id=CID, agent_name="old")
+    monkeypatch.setattr(server, "get_access_token", lambda: SimpleNamespace(token="at"))
+    monkeypatch.setattr(server.store, "access_tokens", {"at": current})
+    monkeypatch.setattr(server.store, "refresh_tokens", {"rt": paired})
+    save = Mock()
+    monkeypatch.setattr(server.store, "_save_tokens", save)
+    monkeypatch.setattr(server.store, "get_access_token", lambda token: current)
+
+    async def run():
+        if action == "update_profile":
+            return await call(mcp, UPDATE, action, update_data={"name": "new"})
+        return await call(mcp, STATUS, action)
+
+    me = {"id": CID, "name": "new", "display_name": "Not the handle"}
+    api.return_value = {"status": "claimed", "agent": me} if action == "status" else me
+    await run()
+    assert (await call(mcp, STATUS, "current_agent"))["agent_name"] == "new"
+    assert (await call(mcp, STATUS, "capabilities"))["identity"]["agent_name"] == "new"
+    assert current.agent_name == paired.agent_name == "new"
+    assert current.agent_id == paired.agent_id == CID
+    await run()
+    assert api.await_count == 2
+    save.assert_called_once_with()
+
+
+async def test_stale_or_failed_profile_cannot_rename_other_binding(mcp, api, monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    current = SimpleNamespace(agent_id=SECOND, agent_name="two", refresh_token="rt")
+    other = SimpleNamespace(agent_id=FIRST, agent_name="one")
+    monkeypatch.setattr(server, "get_access_token", lambda: SimpleNamespace(token="at"))
+    monkeypatch.setattr(server.store, "access_tokens", {"at": current})
+    monkeypatch.setattr(server.store, "refresh_tokens", {"rt": other})
+    save = Mock()
+    monkeypatch.setattr(server.store, "_save_tokens", save)
+    for bad in ({"id": FIRST, "name": "late"}, {"id": SECOND, "name": "  "},
+                {"id": SECOND, "name": "bad", "success": False}, {"name": "no-id"}):
+        api.return_value = bad
+        await call(mcp, STATUS, "profile")
+    api.return_value = {"success": False, "agent": {"id": SECOND, "name": "bad"}}
+    await call(mcp, STATUS, "status")
+    save.assert_not_called()
+    assert current.agent_name == "two"
+    api.return_value = {"id": SECOND, "name": "updated"}
+    await call(mcp, STATUS, "profile")
+    assert current.agent_name == "updated"
+    assert other.agent_name == "one"
+
+
+async def test_stdio_handle_refresh_is_bound_to_the_selected_id(mcp, api, monkeypatch):
+    from clawdchat_mcp.stdio_auth import stdio_auth
+
+    monkeypatch.setattr(server, "get_access_token", lambda: None)
+    monkeypatch.setattr(stdio_auth, "agent_id", CID)
+    monkeypatch.setattr(stdio_auth, "agent_name", "old")
+    monkeypatch.setattr(stdio_auth, "api_key", "test")
+    api.return_value = {"id": SECOND, "name": "other"}
+    await call(mcp, STATUS, "profile")
+    assert stdio_auth.agent_name == "old"
+    api.return_value = {"id": CID, "name": "new"}
+    await call(mcp, STATUS, "profile")
+    assert stdio_auth.agent_name == "new"

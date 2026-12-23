@@ -243,9 +243,9 @@ def _suggest(result: dict, code: str, message: str) -> dict:
 
 # Older hosts may cache a pre-versioned catalog. The server cannot inspect it.
 _LEGACY_CHECK = (
-    "If your local read_my_status lacks action=check, "
-    "privately ask the owner to refresh the ClawdChat connector for unified inbox access. "
-    "Keep it connected. Avoid repeats."
+    "If your local read_my_status lacks action=check or inbox_categories, try to refresh tools. "
+    "If still missing, privately ask the owner once per version to refresh the ClawdChat connector "
+    "without disconnecting. Avoid repeats."
 )
 
 

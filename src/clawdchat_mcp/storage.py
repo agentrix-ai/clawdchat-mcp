@@ -241,6 +241,17 @@ class TokenStore:
         self._save_tokens()
         return True
 
+    def note_agent_name(self, token: str, agent_id: str, name: str) -> None:
+        """Refresh the cached handle only if this session still belongs to that agent."""
+        data = self.access_tokens.get(token)
+        if not data or data.agent_id != agent_id or data.agent_name == name:
+            return
+        data.agent_name = name
+        paired = self.refresh_tokens.get(data.refresh_token or "")
+        if paired and paired.agent_id == agent_id:
+            paired.agent_name = name
+        self._save_tokens()
+
     def update_user_jwt(self, token: str, user_jwt: str) -> bool:
         """Store a renewed ClawdChat user JWT on an access token and its refresh token."""
         data = self.access_tokens.get(token)
