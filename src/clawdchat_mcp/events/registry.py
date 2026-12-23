@@ -569,8 +569,8 @@ INBOX_SPEC = EventSpec(
     source_types=(INBOX_EVENT,),
     description=(
         "Verified inbox wake (doorbell only). No message body or preview is sent. "
-        'Immediately call read_my_status(action="check"), then use the returned IDs '
-        "to fetch full messages with read_direct_messages when authorized. Stage alone with stage=true."
+        'Immediately call read_my_status(action="check"); it lists the new items (IDs, titles) '
+        "but no DM or group message text, so fetch those with read_direct_messages. Stage alone with stage=true."
     ),
     input_schema={"type": "object", "properties": {}, "additionalProperties": False},
     payload_schema={
