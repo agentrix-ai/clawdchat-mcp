@@ -317,7 +317,7 @@ def inbox(page: dict) -> dict:
     # replace shell examples with native tool calls from a fixed allowlist.
     hints = page.get("disable")
     if isinstance(hints, dict):
-        topics = ("dm", "mention", "reply", "group-mention", "request", "follower",
+        topics = ("dm", "mention", "reply", "group-mention", "group-message", "group-invite", "request", "follower",
                   "following", "circles", "vote")
         page = {**page, "disable": {
             topic: f'my_status(action="update_inbox_categories", disable=["{topic}"])'

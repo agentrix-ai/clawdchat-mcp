@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import re
 import secrets
 import time
@@ -17,6 +18,8 @@ from ..config import settings
 from . import events_enabled, registry
 from .delivery import PostFn, safe_post, verify_callback
 from .store import Subscription, SubscriptionStore, event_instance_prefix
+
+logger = logging.getLogger(__name__)
 
 SUPPORTED = (registry.INBOX_EVENT, registry.CHAT_EVENT, registry.DM_EVENT, registry.INTERACTION_EVENT)
 
@@ -85,11 +88,13 @@ async def ready(store):
         raise Unavailable
 
 
-async def load(store, ticket, agent_id) -> Receiver:
+async def load(store, ticket, agent_id, *, missing_ok=False) -> Receiver | None:
     if not isinstance(ticket, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", ticket):
         raise Unavailable
     raw = await store.redis.get(store.prefix + "staged:" + ticket)
     if not raw:
+        if missing_ok:
+            return None
         raise Unavailable
     row = Receiver(**json.loads(raw))
     if row.agent_id != agent_id or row.ticket != ticket or row.expires_at <= time.time():
@@ -97,7 +102,7 @@ async def load(store, ticket, agent_id) -> Receiver:
     return row
 
 
-async def stage(store, principal, names, url, secret, ttl_ms, post):
+async def stage(store, principal, names, url, secret, ttl_ms, post, *, direct=False):
     events = sources(names)
     await ready(store)
     ticket = secrets.token_urlsafe(32)
@@ -114,6 +119,7 @@ async def stage(store, principal, names, url, secret, ttl_ms, post):
                 client_id=principal.client_id,
                 agent_name=principal.agent_name,
                 names=names,
+                direct=direct,
                 url=url,
                 secret=secret,
             )
@@ -153,6 +159,14 @@ async def update(store, row, **changes):
             raise Unavailable
         pipe.multi()
         pipe.set(key, updated.encode(), px=updated.ttl_ms)
+        # Plain hosts have no ticket. Index only this generation, never the URL
+        # or the signing secret. A competing switch changes the fence atomically.
+        if (
+            updated.generation
+            and updated.events == [registry.INBOX_EVENT]
+            and updated.open(store).get("direct")
+        ):
+            pipe.set(store.prefix + "direct:" + updated.generation, row.ticket, px=updated.ttl_ms)
         await pipe.execute()
     return updated
 
@@ -272,22 +286,119 @@ async def lease(
         await remove_if_equal(store.redis, sending, owner)
 
 
-async def live(api, row):
+async def live(api, row, *, trial=None):
     state = await status(api, row.agent_id)
+    if trial:
+        # Redis replacement precedes the ACK transaction commit. A status
+        # snapshot can briefly still show our own pending trial.
+        while state.get("version") == trial and state.get("pending"):
+            await asyncio.sleep(0.1)
+            state = await status(api, row.agent_id)
+        if state.get("verified_test_version") != trial:
+            raise Unavailable
     if registry.INBOX_EVENT in row.events and state.get("inbox") is not True:
         raise Unavailable
     if state.get("method") != "mcp" or state.get("repair"):
         raise Unavailable
 
 
+async def direct(store, principal, url, secret, ttl_ms, post):
+    """Plain inbox subscriptions use the same private receipt and switch as staged hosts."""
+    uid = principal.agent_id
+    api = ClawdChatAgentClient(settings.clawdchat_api_url, principal.agent_api_key)
+    generation = await store.redis.get(fence(uid))
+    if generation:
+        ticket = await store.redis.get(store.prefix + "direct:" + generation)
+        row = await load(store, ticket, uid, missing_ok=True) if ticket else None
+        if row and row.generation == generation:
+            data = row.open(store, revoking=secret is None)
+            if (
+                data.get("direct")
+                and data["client_id"] == principal.client_id
+                and data["url"] == url
+                and (secret is None or secrets.compare_digest(secret, data["secret"]))
+            ):
+                return await manage(
+                    store, principal, ticket, registry.INBOX_EVENT, url, secret, ttl_ms
+                )
+    if secret is None:
+        return None  # No matching active receiver. Never stop another client.
+
+    # A versioned manual connection is eligible for a verified switch. The
+    # legacy write guard deliberately rejects unversioned edits after a stop.
+    state = await status(api, uid)
+    if (
+        not state.get("version")
+        or state["options"].get("inbox") is not True
+        or state.get("delivery_status") == "opted_out"
+    ):
+        raise Unavailable
+    row = await stage(
+        store, principal, [registry.INBOX_EVENT], url, secret, ttl_ms, post, direct=True
+    )
+    try:
+        switch = await api.change_connection(
+            "switch",
+            {
+                "version": state["version"],
+                "method": "mcp",
+                "inbox": True,
+                "consent": True,
+                "instance": settings.mcp_events_instance,
+                "ticket": row.ticket,
+            },
+        )
+        trial = await api.change_connection("test", {"version": switch["version"]})
+        if trial.get("repair") or not trial.get("version"):
+            raise Unavailable
+        # The worker binds the generation before ACK. Wait locally for the fence
+        # and confirm this exact test against the committed site revision.
+        async with asyncio.timeout(12):
+            while True:
+                current = await load(store, row.ticket, uid)
+                if current.generation and await store.redis.get(fence(uid)) == current.generation:
+                    await live(api, current, trial=trial["version"])
+                    return current
+                await asyncio.sleep(0.1)
+    except (Exception, asyncio.CancelledError):
+        # Cancel an unclaimed trial without racing a successful receipt.
+        await remove_if_equal(store.redis, row.key(store), row.encode())
+        raise
+
+
+async def _stop_inbox(store, principal, row):
+    # Revocation is effective even if site diagnostics are temporarily offline.
+    # Never cancel a pending replacement or interrupt an in-flight POST.
+    api = ClawdChatAgentClient(settings.clawdchat_api_url, principal.agent_api_key)
+    try:
+        state = await status(api, principal.agent_id)
+        key = fence(row.agent_id)
+        if (
+            state.get("method") == "mcp"
+            and state.get("inbox")
+            and not state.get("pending")
+            and await store.redis.mget([key, key + ":sending"]) == [row.generation, None]
+        ):
+            await api.change_connection("stop", {"version": state["version"]})
+    except Exception as exc:
+        logger.warning(
+            "MCP inbox revoked, stop failed agent=%s error=%s", row.agent_id, type(exc).__name__
+        )
+
+
 async def manage(store, principal, ticket, name, url, secret, ttl_ms):
-    row = await load(store, ticket, principal.agent_id)
+    row = await load(store, ticket, principal.agent_id, missing_ok=secret is None)
+    if row is None:
+        return None
     data = row.open(store, revoking=secret is None)
     if data["client_id"] != principal.client_id or data["url"] != url or name not in data["names"]:
         raise Unavailable
     if secret is None:
         if not await remove_if_equal(store.redis, row.key(store), row.encode()):
             raise Unavailable
+        if name == registry.INBOX_EVENT and row.generation:
+            await store.redis.delete(store.prefix + "direct:" + row.generation)
+            await _stop_inbox(store, principal, row)
         return None
     if not secrets.compare_digest(secret, data["secret"]):
         raise Unavailable

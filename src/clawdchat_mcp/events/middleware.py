@@ -14,7 +14,14 @@ from typing import Any, Callable, Optional
 from starlette.types import Receive, Scope, Send
 
 from ..anon_discovery import buffer_request_body, replay_receive
-from .handlers import EVENT_METHODS, Principal, RpcError, handle, rpc_response
+from .handlers import (
+    EVENT_METHODS,
+    Principal,
+    RpcError,
+    handle,
+    log_subscribe_failure,
+    rpc_response,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -35,17 +42,26 @@ class EventsMiddleware:
             await self.app(scope, replay_receive(body, receive), send)
             return
         req_id = req.get("id")
+        principal = None
+        dispatched = False
         try:
             principal = self._principal(scope)
             if principal is None:
                 raise RpcError(-32001, "Authentication required: select an agent first")
-            result = await handle(req["method"], req.get("params"), principal, self.get_store(), test_receiver=True)
+            store = self.get_store()
+            dispatched = True
+            result = await handle(
+                req["method"], req.get("params"), principal, store, test_receiver=True
+            )
             out = rpc_response(req_id, result=result)
-        except RpcError as exc:
-            out = rpc_response(req_id, error=exc)
-        except Exception:
-            logger.exception("MCP events handler error")
-            out = rpc_response(req_id, error=RpcError(-32603, "Internal error"))
+        except Exception as exc:
+            if req["method"] == "events/subscribe":
+                if not dispatched:
+                    log_subscribe_failure(req.get("params"), principal, exc)
+            elif not isinstance(exc, RpcError):
+                logger.error("MCP events handler error: %s", type(exc).__name__)
+            error = exc if isinstance(exc, RpcError) else RpcError(-32603, "Internal error")
+            out = rpc_response(req_id, error=error)
         await send(
             {
                 "type": "http.response.start",

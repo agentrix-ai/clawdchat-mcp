@@ -71,6 +71,7 @@ class Settings(BaseSettings):
     # (callback verification + event delivery). Empty = direct (default).
     # e.g. "socks5h://127.0.0.1:40000" (Cloudflare WARP proxy mode). Never logged.
     mcp_events_webhook_proxy: str = ""
+    mcp_events_webhook_proxy_hosts: str = ""  # Empty retains proxy-all deployments.
     # Runtime allowlist for subscriptions and delivery, including older hosts.
     mcp_events_types_enabled: str = (
         "dm.message_received,chat.message_received,following.post_published,post.interaction"

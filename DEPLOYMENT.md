@@ -224,10 +224,12 @@ tail -f logs/mcp-server.log
 
 默认关闭。使用前核对主站实例清单、Redis、事件白名单、单活清理和收信开关。共用 Redis 的投递实例都必须支持版本检查。回退前先用当前版本停用受管接收端，确认停止后再关闭消费者。关闭能力时不把暂存请求转成旧订阅。
 
-1. 核对宿主支持暂存。用 `events/subscribe` 传 `name: "inbox.changed"`、`delivery` 和 `stage: true`，只暂存这一项，不带筛选或其他事件。回调需校验签名并原样回显一次性挑战。宿主不支持时保留现有收信方式。
+已授权的宿主可直接用 `events/subscribe` 传 `name: "inbox.changed"` 和 `delivery`。服务端自动暂存、切换、试收并等待确认，成功后替换旧回调。宿主须能回显每次签名挑战。同一客户端和地址可直接续期、退订。手动查收模式也可订阅。需要分步确认时才使用以下流程。
+
+1. 核对宿主支持暂存。用 `events/subscribe` 传 `name: "inbox.changed"`、`delivery` 和 `stage: true`，只暂存这一项，不带筛选或其他事件。回调需校验签名并原样回显一次性挑战。
 2. `_meta` 给出 `instance`、`ticket`、`events` 和 `staged`。暂存使用原有 `ttlMs` 和 `refreshBefore`，不会覆盖旧接收端。只在获得主人授权后，带当前 `version`、`method="mcp"`、`inbox=true`、`consent=true` 及这对实例名和票据调用 `my_status.connection_switch`，再用返回的新版本调用 `connection_test`。每次新切换使用新票据。
 3. 实例在 `mcp:ev:{instance}:` 下续期 `verified:ready`。`staged:{ticket}` 绑定账号、接收端、事件、有效期，回调资料加密保存。`verified:events` 的试收消息会触发全新签名挑战。宿主正确回显且主站版本和有效期仍匹配，接收端才用现有授权私下提交回执。主站测试码不会发给宿主或模型。用 `read_my_status.connection` 逐项查看结果，不能用订阅成功或旧连接正常推断新端已通。
-4. 已启用的接收端在到期前用原 `name`、`delivery` 和顶层 `ticket` 再次订阅，不带 `stage` 或 `additionalEvents`。更换地址、密钥或事件需重新暂存试收。撤销整张票据用 `events/unsubscribe` 加原 `name`、回调地址及 `ticket`。停用主站接收设置另用 `connection_stop`。宿主需保留同一账号和客户端的有效授权。
+4. 已启用的接收端在到期前用原 `name`、`delivery` 和顶层 `ticket` 再次订阅，不带 `stage` 或 `additionalEvents`。更换地址、密钥或事件需重新暂存试收。撤销整张票据用 `events/unsubscribe` 加原 `name`、回调地址及 `ticket`。撤销当前 `inbox.changed` 时也尝试停用对应的主站接收设置。有其他待确认切换、发送中或主站不可用时，票据仍会撤销，请检查主站状态。宿主需保留同一账号和客户端的有效授权。
 5. 每次正式投递、重试及续订都会核对 `mcp:verified:{agent_id}` 和接收端，发送期间登记 `:sending`。若清理状态不明、版本不符或授权过期，停止冲突投递。用 `read_direct_messages.check` 和 `sync` 补查，不自动标已读。服务端与宿主均应按事件编号去重，网络中断可能发生在宿主收到消息后、写入去重记录前。
 
 ### 存量订阅兼容
@@ -257,6 +259,8 @@ tail -f logs/mcp-server.log
 Default empty = direct egress (unchanged behaviour). When set, **only** the outbound
 MCP Events webhook client (callback verification + event delivery) goes through the
 proxy; the ClawdChat API client, OAuth and everything else stay direct.
+
+On 151 keep the existing proxy URL and add `MCP_EVENTS_WEBHOOK_PROXY_HOSTS=openai.com,chatgpt.com` to the MCP .env, then restart each instance. This comma-separated list matches whole domains and their subdomains, case-insensitively. Other callbacks go directly to validated, pinned IPs. An unset or blank list preserves proxy-all behavior. A proxy rejection never triggers direct fallback. Use a trusted proxy that also blocks private destinations at resolution time.
 
 - Format: `socks5h://127.0.0.1:40000` (Cloudflare WARP in proxy mode on the same host),
   or `http://[user:pass@]host:port`. `socks5h` lets the proxy resolve DNS. Requires
