@@ -1,13 +1,12 @@
 """Event catalog: unified ``EventSpec`` registry for MCP Events.
 
-Three product events plus a compat alias:
-
+- ``inbox.changed`` — verified inbox wake
 - ``chat.message_received`` — DM + group @ (recipient)
 - ``dm.message_received`` — DM-only alias so existing ChatGPT clients keep working
 - ``following.post_published`` — fanout from the main-site ``follows`` set
 - ``post.interaction`` — comment / reply / mention (recipient)
 
-``events/list`` walks enabled specs. Consumer dispatch looks up ``source_types``.
+Discovery lists advertised names. Dispatch uses all enabled specs for a source.
 """
 
 from __future__ import annotations
@@ -385,8 +384,7 @@ DM_EVENT_DEFINITION: dict[str, Any] = {
         "A new direct message was received by the ClawdChat agent you are signed in as. "
         "Optionally filter by conversation_id or by sender agent name (from_agent). "
         "The payload carries a short preview; call read_direct_messages for the full text. "
-        "Compatibility alias: group @-mentions are never delivered on this event; "
-        "subscribe to chat.message_received for those."
+        "Group @-mentions are never delivered on this event."
     ),
     "delivery": ["webhook"],
     "inputSchema": {
@@ -604,7 +602,7 @@ def is_registered(name: str) -> bool:
 
 
 def is_enabled(name: str) -> bool:
-    """Whitelist applies to catalog specs; extra/test names in EVENTS stay visible."""
+    """Runtime gate shared by subscriptions, delivery and verified receivers."""
     if name == INBOX_EVENT and not settings.mcp_events_verified_enabled:
         return False
     if name in SPECS:
@@ -614,6 +612,12 @@ def is_enabled(name: str) -> bool:
 
 def enabled_specs() -> list[EventSpec]:
     return [spec for spec in SPECS.values() if is_enabled(spec.name)]
+
+
+def advertised_type_names() -> list[str]:
+    """Limit discovery only. Hosts may renew hidden subscriptions by name."""
+    advertised = set(settings.mcp_events_advertised_type_names)
+    return [name for name in EVENTS if name in advertised and is_enabled(name)]
 
 
 def specs_for_source(source_type: str) -> list[EventSpec]:
@@ -717,9 +721,4 @@ def build_event(
 
 
 def list_events(cursor: Optional[str] = None) -> dict[str, Any]:
-    events = [EVENTS[spec.name] for spec in SPECS.values() if is_enabled(spec.name)]
-    # Test extras registered only on EVENTS stay listable.
-    for name, definition in EVENTS.items():
-        if name not in SPECS and is_enabled(name):
-            events.append(definition)
-    return {"events": events}
+    return {"events": [EVENTS[name] for name in advertised_type_names()]}

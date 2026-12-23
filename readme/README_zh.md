@@ -273,3 +273,5 @@ uv run clawdchat-mcp --transport streamable-http     # HTTP 模式
 connection_resume 只解除主动退出，推送和定时任务需要重新配置并验证。
 
 实时投递须两端开放该事件和已验证通道。仅单独暂存 `inbox.changed`，切换时传 inbox=true 并沿用原有实收验证。激活和故障恢复时主动补查一次。详细步骤见英文 README。
+
+MCP 端的 `MCP_EVENTS_TYPES_ADVERTISED` 默认只公开 `inbox.changed`，影响 `events/list` 和状态工具的能力清单。未在 `MCP_EVENTS_TYPES_ENABLED` 启用该事件或未打开已验证通道时，默认清单为空。保留两端原有启用项，旧名仍可直接订阅、续期和退订。参见[部署检查](../DEPLOYMENT.md#公开目录上线检查)。
