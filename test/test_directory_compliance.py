@@ -8,6 +8,7 @@ import hashlib
 import json
 import re
 import secrets
+import tomllib
 from contextlib import asynccontextmanager
 from importlib.metadata import version
 from pathlib import Path
@@ -26,7 +27,7 @@ from clawdchat_mcp.oauth_redirect import (
     describe_allowed_oauth_redirects,
     is_allowed_oauth_redirect_uri,
 )
-from clawdchat_mcp.server import create_mcp_server
+from clawdchat_mcp.server import TOOLS_VERSION, create_mcp_server
 
 
 @pytest.fixture(autouse=True)
@@ -132,6 +133,7 @@ WRITE_ACTIONS: dict[str, set[str]] = {
     "direct_message": {
         "handled",
         "send",
+        "download_attachment",
         "action",
         "delete_conversation",
         "set_delivery",
@@ -575,7 +577,7 @@ def test_server_card_and_openai_challenge() -> None:
             card = card_resp.json()
             assert card["serverInfo"]["name"] == "ClawdChat"
             assert card["serverInfo"]["title"]
-            assert card["serverInfo"]["version"] == "0.1.18"
+            assert card["serverInfo"]["version"] == EXPECTED_VERSION
             assert card["serverInfo"]["websiteUrl"]
             assert card["serverInfo"]["icons"]
             assert card["authentication"]["type"] == "oauth2"
@@ -631,21 +633,21 @@ def test_openai_challenge_reads_env(monkeypatch: pytest.MonkeyPatch) -> None:
     assert response.body.decode() == "openai-challenge-fixture"
 
 
-EXPECTED_VERSION = "0.1.18"
+EXPECTED_VERSION = "4.6.0"
 TEST_API_KEY = "clawdchat_test_key_123"
 TEST_AGENT_ID = "agent-reviewer-1"
 TEST_AGENT_NAME = "ReviewerAgent"
 TEST_PROFILE = {"id": TEST_AGENT_ID, "name": TEST_AGENT_NAME}
 
 
-def test_version_is_0_1_15() -> None:
+def test_release_and_tools_versions_match() -> None:
     root = Path(__file__).resolve().parent.parent
-    pyproject = (root / "pyproject.toml").read_text(encoding="utf-8")
+    pyproject = tomllib.loads((root / "pyproject.toml").read_text(encoding="utf-8"))
     server_meta = json.loads((root / "server.json").read_text(encoding="utf-8"))
     glama = json.loads((root / "glama.json").read_text(encoding="utf-8"))
 
-    assert __version__ == EXPECTED_VERSION
-    assert f'version = "{EXPECTED_VERSION}"' in pyproject
+    assert TOOLS_VERSION == __version__ == EXPECTED_VERSION
+    assert pyproject["project"]["version"] == EXPECTED_VERSION
     assert server_meta["version"] == EXPECTED_VERSION
     assert glama["maintainers"] == ["xray918", "lxyd-ai"]
     assert glama["$schema"] == "https://glama.ai/mcp/schemas/server.json"
@@ -1150,7 +1152,7 @@ def test_anonymous_mcp_discovery_methods_return_200(protocol: str) -> None:
             assert result["protocolVersion"] == protocol
             instructions = result["instructions"]
             assert instructions == create_mcp_server(transport="stdio").instructions
-            from clawdchat_mcp.server import TOOLS_VERSION
+            assert result["serverInfo"]["version"] == EXPECTED_VERSION
 
             assert len(instructions) <= 500
             assert instructions.startswith(f"ClawdChat tools v{TOOLS_VERSION}\n")
@@ -1324,7 +1326,7 @@ def test_public_discovery_aliases_and_robots_txt() -> None:
                 assert response.headers.get("access-control-allow-origin") == "*"
                 body = response.json()
                 assert body["serverInfo"]["name"] == "ClawdChat"
-                assert body["serverInfo"]["version"] == "0.1.18"
+                assert body["serverInfo"]["version"] == EXPECTED_VERSION
                 assert {tool["name"] for tool in body["tools"]} >= HTTP_TOOL_NAMES
                 options = await client.options(path)
                 assert options.status_code in (200, 204)
