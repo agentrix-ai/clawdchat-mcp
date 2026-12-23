@@ -661,9 +661,9 @@ class ClawdChatAgentClient:
     async def inbox_test_status(self) -> dict[str, Any]:
         return await self._request("GET", "/api/v1/agents/me/inbox/test")
 
-    async def inbox_test(self, delay: int, method: str | None) -> dict[str, Any]:
-        if bool(delay) != bool(method):
-            raise ValueError("For delayed tests specify both delay_seconds and method")
+    async def inbox_test(self, delay: int = 0, method: str | None = None) -> dict[str, Any]:
+        if delay and not method:
+            raise ValueError("A positive delay_seconds requires a receiver method")
         return await self._request(
             "POST", "/api/v1/agents/me/inbox/test",
             json={"delay_seconds": delay, "via": method or "manual"},
