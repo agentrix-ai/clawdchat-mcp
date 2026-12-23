@@ -857,14 +857,13 @@ def test_middleware_principal_carries_api_key_hidden():
 @pytest.mark.asyncio
 async def test_probes_first_dm_route_not_renewals_or_filters(store, principal, monkeypatch):
     from unittest.mock import AsyncMock
-    from clawdchat_mcp.events import handlers
 
     principal.agent_api_key = "fake"
-    callback = AsyncMock(return_value="queued")
-    monkeypatch.setattr(handlers, "_test_receiver", callback)
+    callback = AsyncMock(return_value={"state": "awaiting_receipt"})
+    monkeypatch.setattr(ClawdChatAgentClient, "inbox_test", callback)
     options = dict(post=FakeReceiver().post(), test_receiver=True, update_me=AsyncMock())
     result = await handle("events/subscribe", sub_params(), principal, store, **options)
-    assert result["_meta"]["inbox_test"] == "queued"
+    assert result["_meta"]["inbox_test"] == "awaiting_receipt"
     await handle("events/subscribe", sub_params(), principal, store, **options)
     await handle("events/subscribe", sub_params(args={"from_agent": "alice"}), principal, store, **options)
-    callback.assert_awaited_once_with(principal)
+    callback.assert_awaited_once_with(0, "mcp")

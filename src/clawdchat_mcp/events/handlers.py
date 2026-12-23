@@ -449,8 +449,9 @@ async def _test_receiver(principal: Principal) -> str:
 
     try:
         client = ClawdChatAgentClient(settings.clawdchat_api_url, principal.agent_api_key)
-        test = await asyncio.wait_for(client.inbox_test(60, "mcp"), timeout=4)
-        return "queued" if test.get("state") == "queued" else "check_status"
+        test = await asyncio.wait_for(client.inbox_test(0, "mcp"), timeout=4)
+        state = test.get("state")
+        return state if state in ("awaiting_receipt", "queued") else "check_status"
     except Exception:
         # Never roll back a successful subscription or log receiver credentials.
         return "check_status"
