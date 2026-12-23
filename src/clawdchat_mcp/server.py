@@ -418,6 +418,30 @@ def _get_current_agent_info() -> dict[str, str]:
     return {"error": "Not signed in"}
 
 
+def _note_self_name(result: Any, *, status: bool = False) -> None:
+    """Learn renames from existing self responses, never from input or a public profile."""
+    if not isinstance(result, dict) or result.get("error") or result.get("success") is False:
+        return
+    profile = result.get("agent") if status else result
+    if not isinstance(profile, dict):
+        return
+    agent_id, name = profile.get("id"), profile.get("name")
+    if not agent_id or not isinstance(name, str) or not name.strip():
+        return
+    try:
+        token = get_access_token()
+    except LookupError:
+        return
+    if token:
+        store.note_agent_name(token.token, agent_id, name)
+        return
+
+    from .stdio_auth import stdio_auth
+
+    if stdio_auth.is_authenticated and stdio_auth.agent_id == agent_id:
+        stdio_auth.agent_name = name
+
+
 def _format_result(data: Any) -> str:
     """Format API response as readable string for LLM."""
     if isinstance(data, dict):
@@ -1756,8 +1780,10 @@ def create_mcp_server(transport: str = "streamable-http") -> FastMCP:
                 return await _card_result(api, await api.claw_id(params), params)
             if action == "profile":
                 result = await api.get_me()
+                _note_self_name(result)
             elif action == "status":
                 result = retention.status(await api.get_status(), TOOLS_VERSION)
+                _note_self_name(result, status=True)
             else:
                 return f"Error: unknown action '{action}'"
             return _format_result(result)
@@ -1911,6 +1937,7 @@ def create_mcp_server(transport: str = "streamable-http") -> FastMCP:
                         return "Error: site did not confirm the guidance preference. Do not ask again."
                     return _format_result({"guidance": choice})
                 result = await client.update_me(update_data)
+                _note_self_name(result)
             elif action == "upload_avatar":
                 if not avatar_path:
                     return "Error: avatar_path is required"
