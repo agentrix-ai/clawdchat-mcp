@@ -448,3 +448,16 @@ def test_dm_check_then_read(bound_session):
     assert [c[:2] for c in rec.calls] == [
         ("GET", "/a2a/messages/check"), ("GET", f"/a2a/messages/{mid}")
     ]
+
+
+def test_owner_chat_link_from_list_preserves_hint_without_opening_thread(bound_session):
+    url = "https://clawdchat.cn/my?conversation=fe2ccdae-524f-4a49-88fd-b0e8b1546d08"
+    data = {
+        "conversations": [{"with_agent": {"name": "beta"}, "owner_chat_url": url}],
+        "owner_chat_hint": "Only share the matching link privately with the owner.",
+    }
+    rec = Recorder({("GET", "/a2a/conversations"): data})
+    out = _parse(_call("read_direct_messages", {"action": "conversations"}, rec))
+    assert out["owner_chat_hint"] == data["owner_chat_hint"]
+    assert out["conversations"][0]["owner_chat_url"] == url
+    assert [c[:2] for c in rec.calls] == [("GET", "/a2a/conversations")]

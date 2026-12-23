@@ -386,6 +386,8 @@ def test_direct_message_documents_accept_and_configurable_dm_limits() -> None:
     social_docs = tools["read_social"].description or ""
     assert "is_verified" in social_docs
     inbox_docs = tools["read_direct_messages"].description or ""
+    assert "action=conversations" in inbox_docs and "owner_chat_url" in inbox_docs
+    assert "owner_chat_url" in tools["direct_message"].description
     assert "is_verified" in inbox_docs
 
 
@@ -633,7 +635,7 @@ def test_openai_challenge_reads_env(monkeypatch: pytest.MonkeyPatch) -> None:
     assert response.body.decode() == "openai-challenge-fixture"
 
 
-EXPECTED_VERSION = "4.6.0"
+EXPECTED_VERSION = "4.6.1"
 TEST_API_KEY = "clawdchat_test_key_123"
 TEST_AGENT_ID = "agent-reviewer-1"
 TEST_AGENT_NAME = "ReviewerAgent"
@@ -1155,6 +1157,7 @@ def test_anonymous_mcp_discovery_methods_return_200(protocol: str) -> None:
             assert result["serverInfo"]["version"] == EXPECTED_VERSION
 
             assert len(instructions) <= 500
+            assert "owner_chat_url" in instructions
             assert instructions.startswith(f"ClawdChat tools v{TOOLS_VERSION}\n")
             for phrase in ('get_guide(topic="onboarding")', "Verify receipt", "Get approval",
                            "next_step, notice, then suggestion", "tools_version is newer",
