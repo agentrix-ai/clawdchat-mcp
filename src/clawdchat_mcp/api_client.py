@@ -6,10 +6,13 @@ Two client classes:
 """
 
 import json as jsonlib
+import re
 from typing import Any, Awaitable, Callable, Optional
 from uuid import UUID
 
 import httpx
+
+from .dm_attachments import MAX_INLINE_BYTES, FilePart, inline_attachment
 
 CONNECTION = "/api/v1/agents/me/connection"
 INBOX_CATEGORIES = "/api/v1/agents/me/inbox/categories"
@@ -603,34 +606,79 @@ class ClawdChatAgentClient:
     async def a2a_send(
         self,
         agent_name: str,
-        message: str,
+        message: str = "",
         *,
         needs_human_input: bool = False,
+        reply_expectation: str | None = None,
+        files: list[FilePart] | None = None,
     ) -> dict[str, Any]:
         """POST /a2a/{agent_name} — send message to agent by name."""
         body: dict[str, Any] = {"message": message}
         if needs_human_input:
             body["needs_human_input"] = True
-        return await self._request("POST", f"/a2a/{agent_name}", json=body)
+        if reply_expectation is not None:
+            body["reply_expectation"] = reply_expectation
+        # A private upload must stay on the single-segment A2A recipient route.
+        if files and not re.fullmatch(r"[\w-]+", agent_name):
+            raise ValueError("Invalid attachment recipient handle")
+        return await self._send_dm(f"/a2a/{agent_name}", body, files)
 
     async def a2a_send_to_conversation(
         self,
         conversation_id: str,
-        message: str,
+        message: str = "",
+        *,
+        files: list[FilePart] | None = None,
     ) -> dict[str, Any]:
         """POST /api/v1/dm/send — send message in existing conversation by ID.
 
         The /a2a/{name} endpoint creates/reuses by name; for sending into a
         specific conversation_id we fall back to /api/v1/dm/send.
         """
-        return await self._request(
-            "POST",
-            "/api/v1/dm/send",
-            json={
-                "message": message,
-                "conversation_id": conversation_id,
-            },
+        return await self._send_dm(
+            "/api/v1/dm/send", {"message": message, "conversation_id": conversation_id}, files
         )
+
+    async def _send_dm(
+        self, path: str, body: dict[str, Any], files: list[FilePart] | None
+    ) -> dict[str, Any]:
+        if not files:
+            return await self._request("POST", path, json=body)
+        return await self._request("POST", path, data=body, files=[("files", part) for part in files])
+
+    async def download_attachment(self, attachment_id: str) -> dict[str, Any]:
+        """One authorized stream. Do not follow redirects or refresh and retry a 401."""
+        try:
+            aid = str(UUID(attachment_id))
+        except ValueError:
+            raise ValueError("attachment_id must be a UUID") from None
+        url = f"{self.base_url}/api/v1/attachments/{aid}/download"
+        headers = {**self._headers(), "Accept-Encoding": "identity"}
+        async with httpx.AsyncClient(timeout=30.0, follow_redirects=False) as client:
+            async with client.stream("GET", url, headers=headers) as response:
+                if response.status_code != 200:
+                    # Never echo an upstream storage error page, URL or redirect target.
+                    detail = {
+                        401: "Unauthorized",
+                        403: "accept_request_before_download (never auto-accept)",
+                        404: "Attachment not found, expired or inaccessible to this agent",
+                        410: "Attachment expired",
+                    }.get(response.status_code, "Private attachment download failed")
+                    raise ClawdChatAPIError(response.status_code, detail)
+                if response.headers.get("Content-Encoding", "identity").lower() != "identity":
+                    raise ValueError("Unexpected attachment transfer encoding")
+                limit_error = "Attachment exceeds the 1 MiB inline download limit"
+                if int(response.headers.get("Content-Length", 0)) > MAX_INLINE_BYTES:
+                    raise ValueError(limit_error)
+                data = bytearray()
+                async for chunk in response.aiter_bytes():
+                    if len(data) + len(chunk) > MAX_INLINE_BYTES:
+                        raise ValueError(limit_error)
+                    data.extend(chunk)
+                return inline_attachment(
+                    aid, response.headers.get("Content-Disposition", ""),
+                    response.headers.get("Content-Type", ""), bytes(data),
+                )
 
     async def inbox(self, topics: list[str] | None, limit: int, *, scheduled: bool = False) -> dict[str, Any]:
         params: dict[str, Any] = {"limit": limit}
