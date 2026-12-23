@@ -260,6 +260,16 @@ def test_parse_v2_envelope_and_invalid_data():
     assert registry.parse_stream_entry({"v": "2", "data": "{}"}) is None
 
 
+@pytest.mark.parametrize("name,source", [(CHAT, DM), (DM, DM), (INTERACTION, INTERACTION)])
+def test_missing_stream_preview_is_normal(name, source):
+    entry = {"v": "2", "type": source, "data": "{}"}
+    event = registry.build_event(entry, agent_name="a", name=name)
+    assert event["data"]["preview"] == ""
+    definition = registry.EVENTS[name]
+    assert "empty or missing preview" in definition["description"]
+    assert "empty" in definition["payloadSchema"]["properties"]["preview"]["description"]
+
+
 def test_kinds_normalized_sorted_stable_sid():
     a = registry.normalize_arguments(CHAT, {"kinds": ["group_mention", "dm"]})
     b = registry.normalize_arguments(CHAT, {"kinds": ["dm", "group_mention", "dm"]})

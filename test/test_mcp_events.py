@@ -232,6 +232,10 @@ async def test_events_list_requires_enabled_verified_inbox(store, principal, ext
     defaults.mcp_events_types_enabled += ",inbox.changed"
     res = await handle("events/list", {}, principal, store)
     assert res == {"events": [registry.INBOX_SPEC.to_public()]}
+    description = res["events"][0]["description"]
+    assert "no message body" in description.lower()
+    assert 'immediately call read_my_status(action="check")' in description.lower()
+    assert "stage=true" in description
     defaults.mcp_events_verified_enabled = False
     assert await handle("events/list", {}, principal, store) == {"events": []}
 
@@ -249,6 +253,7 @@ async def test_events_list_explicit_catalog(store, principal, monkeypatch):
     assert [ev["name"] for ev in res["events"]] == [registry.DM_EVENT]
     dm = res["events"][0]
     assert registry.CHAT_EVENT not in dm["description"]
+    assert 'read_direct_messages(action="read"' in dm["description"]
     assert dm["delivery"] == ["webhook"]
     assert dm["inputSchema"]["additionalProperties"] is False
     assert "agent_id" not in dm["inputSchema"]["properties"]
