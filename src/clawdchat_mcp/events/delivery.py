@@ -48,8 +48,14 @@ PostFn = Callable[[str, bytes, dict], Awaitable[PostResult]]
 SleepFn = Callable[[float], Awaitable[None]]
 
 
-def webhook_proxy_url() -> str:
-    """Egress proxy for webhook POSTs only (``MCP_EVENTS_WEBHOOK_PROXY``)."""
+def webhook_proxy_url(hostname: str | None = None) -> str:
+    """No hostname is used only for the masked startup diagnostic."""
+    scope = settings.mcp_events_webhook_proxy_hosts.strip()
+    if hostname is not None and scope:
+        host = hostname.lower().rstrip(".")
+        domains = (s.strip().lower().strip(".") for s in scope.split(","))
+        if not any(d and (host == d or host.endswith("." + d)) for d in domains):
+            return ""
     return (settings.mcp_events_webhook_proxy or "").strip()
 
 
@@ -75,7 +81,7 @@ async def safe_post(
     """SSRF-checked POST; never follows redirects; 10s budget.
 
     Direct mode (default): connect to the pre-validated, pinned IP.
-    Proxy mode (``MCP_EVENTS_WEBHOOK_PROXY`` set): the target hostname is still
+    Proxy mode (configured and in scope): the target hostname is still
     resolved locally and rejected if any address is private/reserved, but the
     request is sent *by hostname* through the proxy (the proxy resolves it
     again, e.g. ``socks5h``), so IP pinning cannot apply. TLS certificate and
@@ -85,7 +91,7 @@ async def safe_post(
         resolved = await safety.resolve_webhook_url(url)
     except safety.UnsafeWebhookURL as exc:
         return PostResult(None, error=f"unsafe_url:{exc.reason}")
-    proxy = webhook_proxy_url()
+    proxy = webhook_proxy_url(resolved.hostname)
     if proxy:
         transport = inner_transport or build_proxy_transport(proxy)
     else:

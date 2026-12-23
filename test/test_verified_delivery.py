@@ -363,7 +363,9 @@ async def test_hidden_legacy_subscription_lifecycle(site, monkeypatch):
     assert await site.store.for_agent(site.uid) == []
 
 
-async def test_fresh_direct_subscription_to_hidden_enabled_name_remains_compatible(site, monkeypatch):
+async def test_fresh_direct_subscription_to_hidden_enabled_name_remains_compatible(
+    site, monkeypatch
+):
     monkeypatch.setattr(settings, "mcp_events_types_enabled", f"{DM},inbox.changed")
     monkeypatch.setattr(settings, "mcp_events_types_advertised", "inbox.changed")
     assert registry.advertised_type_names() == ["inbox.changed"]
@@ -614,7 +616,9 @@ async def test_unified_verified_only(site, monkeypatch):
     wake = registry.INBOX_EVENT
     monkeypatch.setattr(settings, "mcp_events_types_enabled", f"{wake},{DM}")
     assert registry.is_enabled(wake) and not registry.specs_for_source(wake)
-    with pytest.raises(RpcError):
+    # This site has the private bridge but has not enabled the unified inbox yet.
+    assert not site.state["options"].get("inbox")
+    with pytest.raises(RpcError, match="Receiver unavailable"):
         await handle(SUBSCRIBE, params(wake), site.agent, site.store, post=site.post)
     with pytest.raises(RpcError):
         await site.stage(wake, [DM])
@@ -627,3 +631,183 @@ async def test_unified_verified_only(site, monkeypatch):
     assert len(site.callbacks) == 1
     assert site.callbacks[0]["name"] == wake and "private" not in str(site.callbacks)
     assert await site.consume(site.entry(DM, event_id="other")) == "filtered"
+
+
+@pytest.fixture
+def direct_site(site, monkeypatch):
+    """Run the private consumer inline for the site's versioned switch/test endpoints."""
+    monkeypatch.setattr(settings, "mcp_events_types_enabled", f"{registry.INBOX_EVENT},{DM}")
+    site.state["options"]["inbox"] = True
+    request = site.request
+
+    async def respond(method, path, **kwargs):
+        if method == "GET" or path.endswith("/ack"):
+            return await request(method, path, **kwargs)
+        body = kwargs["json"]
+        assert body["version"] == site.state["version"]
+        if path.endswith("/switch"):
+            site.ticket = body["ticket"]
+            assert body == {
+                "ticket": site.ticket,
+                "version": site.state["version"],
+                "method": "mcp",
+                "inbox": True,
+                "consent": True,
+                "instance": settings.mcp_events_instance,
+            }
+            row = await verified.load(site.store, site.ticket, site.uid)
+            site.stage_key = row.key(site.store)
+            site.sid = row.receiver_id
+            site.state.update(version=str(uuid4()), pending={"method": "mcp"})
+            return {"version": site.state["version"]}
+        if path.endswith("/test"):
+            site.gen = str(uuid4())
+            probe = site.probe()
+            version = site.state["version"]
+            assert await site.consume(probe) == "acknowledged"
+            site.state.update(inbox=True, verified_test_version=version)
+            return {"version": version, "confirmed": False}
+        assert path.endswith("/stop")
+        await site.store.redis.delete(site.key)
+        site.state.update(method="manual", inbox=False, version=str(uuid4()))
+        return site.state
+
+    monkeypatch.setattr(site, "request", respond)
+    return site
+
+
+@pytest.mark.parametrize("version", ["0", "after-manual-stop"])
+async def test_plain_inbox_from_manual_renews_delivers_and_stops(direct_site, version):
+    site = direct_site
+    site.state.update(method="manual", version=version)
+    body = params(registry.INBOX_EVENT)
+    result = await handle(SUBSCRIBE, body, site.agent, site.store, post=site.post)
+    assert not result["_meta"]["staged"] and site.acks == 1
+    assert site.state["method"] == "mcp" and site.state["inbox"]
+    assert site.code not in str(result) + str(site.callbacks)
+    assert not await site.store.for_agent(site.uid)
+    renewed = await handle(SUBSCRIBE, {**body, "ttlMs": 300000}, site.agent, site.store)
+    assert renewed["id"] == result["id"] and site.acks == 1
+    assert 0 < await site.store.redis.ttl(site.stage_key) <= 300
+    entry = site.entry(registry.INBOX_EVENT, event_id="wake_2")
+    other = Principal(site.uid, "agent", "other", "agent-key")
+    await handle(UNSUBSCRIBE, body, other, site.store)
+    await handle(UNSUBSCRIBE, {**body, "delivery": {"url": URL + "old"}}, site.agent, site.store)
+    assert await site.consume(entry) == "delivered"
+    del body["delivery"]["secret"]
+    for _ in range(2):
+        assert await handle(UNSUBSCRIBE, body, site.agent, site.store) == {}
+    assert site.state["method"] == "manual" and not await site.store.redis.exists(site.stage_key)
+    assert await site.consume(entry) == "paused"
+
+
+async def test_plain_switch_verifies_before_replacing_existing_receiver(direct_site, caplog):
+    site = direct_site
+    old = await handle(
+        SUBSCRIBE, params(DM), site.agent, site.store, post=site.post, update_me=AsyncMock()
+    )
+    site.state.update(method="webhook", repair="unverified")
+    body = params(registry.INBOX_EVENT)
+    with pytest.raises(RpcError) as err:
+        await handle(
+            SUBSCRIBE,
+            body,
+            site.agent,
+            site.store,
+            post=AsyncMock(return_value=delivery.PostResult(403)),
+        )
+    assert err.value.code == -32015 and "http_403" in caplog.text
+    assert site.state["method"] == "webhook" and await site.store.get(old["id"])
+    site.state.pop("repair")
+    result = await handle(SUBSCRIBE, body, site.agent, site.store, post=site.post)
+    assert not await site.store.get(old["id"])
+    await handle(UNSUBSCRIBE, {**body, "ticket": result["_meta"]["ticket"]}, site.agent, site.store)
+    assert site.state["method"] == "manual"
+
+
+async def test_plain_never_claims_success_for_another_trial(direct_site, monkeypatch):
+    site = direct_site
+    original = site.request
+
+    async def race(method, path, **kwargs):
+        result = await original(method, path, **kwargs)
+        return {"version": "different"} if path.endswith("/test") else result
+
+    monkeypatch.setattr(site, "request", race)
+    with pytest.raises(RpcError):
+        await handle(
+            SUBSCRIBE, params(registry.INBOX_EVENT), site.agent, site.store, post=site.post
+        )
+
+
+async def test_subscribe_logs_safe_failures(direct_site, caplog):
+    site = direct_site
+    body = params(registry.INBOX_EVENT)
+    private = SECRET + URL + site.agent.agent_api_key
+    with pytest.raises(RpcError):
+        await handle(SUBSCRIBE, params(private), site.agent, site.store)
+    with pytest.raises(RuntimeError):
+        await handle(
+            SUBSCRIBE,
+            body,
+            site.agent,
+            site.store,
+            post=AsyncMock(side_effect=RuntimeError(private)),
+        )
+    site.state["blocked"] = True
+    with pytest.raises(RpcError):
+        await handle(SUBSCRIBE, body, site.agent, site.store)
+    assert caplog.text.count("subscribe failed") == 3
+    assert site.uid in caplog.text and "event=inbox.changed" in caplog.text
+    assert "code=-32602" in caplog.text and "RuntimeError" in caplog.text
+    assert "reason=Unavailable" in caplog.text
+    assert all(s not in caplog.text for s in (SECRET, URL, site.agent.agent_api_key))
+
+
+async def test_direct_revocation_survives_site_outage(direct_site, monkeypatch, caplog):
+    site = direct_site
+    body = params(registry.INBOX_EVENT)
+    result = await handle(SUBSCRIBE, body, site.agent, site.store, post=site.post)
+    monkeypatch.setattr(site, "request", AsyncMock(side_effect=ClawdChatAPIError(503, SECRET)))
+    assert await handle(UNSUBSCRIBE, body, site.agent, site.store) == {}
+    assert not await site.store.redis.exists(site.stage_key)
+    assert (
+        await handle(
+            UNSUBSCRIBE, {**body, "ticket": result["_meta"]["ticket"]}, site.agent, site.store
+        )
+        == {}
+    )
+    assert SECRET not in caplog.text
+
+
+async def test_direct_respects_explicit_opt_out(direct_site):
+    site = direct_site
+    site.state.update(version="stopped", delivery_status="opted_out")
+    with pytest.raises(RpcError):
+        await handle(
+            SUBSCRIBE, params(registry.INBOX_EVENT), site.agent, site.store, post=site.post
+        )
+    assert not site.callbacks and not site.acks
+
+
+async def test_direct_replaces_changed_callback_and_ignores_old_unsubscribe(direct_site):
+    site = direct_site
+    body = params(registry.INBOX_EVENT)
+    original = await handle(SUBSCRIBE, body, site.agent, site.store, post=site.post)
+    old_event = site.entry(registry.INBOX_EVENT, event_id="old")
+    new = params(registry.INBOX_EVENT)
+    new["delivery"]["url"] += "/new"
+
+    async def post(url, *args):
+        assert url == new["delivery"]["url"]
+        return await Site.post(site, URL, *args)
+
+    site.post = post
+    current = await handle(SUBSCRIBE, new, site.agent, site.store, post=post)
+    assert current["id"] != original["id"]
+    await handle(UNSUBSCRIBE, body, site.agent, site.store)
+    await handle(
+        UNSUBSCRIBE, {**body, "ticket": original["_meta"]["ticket"]}, site.agent, site.store
+    )
+    assert await site.consume(old_event) == "paused"
+    assert await site.consume(site.entry(registry.INBOX_EVENT, event_id="new")) == "delivered"

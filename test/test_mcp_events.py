@@ -235,7 +235,7 @@ async def test_events_list_requires_enabled_verified_inbox(store, principal, ext
     description = res["events"][0]["description"]
     assert "no message body" in description.lower()
     assert 'immediately call read_my_status(action="check")' in description.lower()
-    assert "stage=true" in description
+    assert "Subscribe directly" in description and "stage=true only to defer" in description
     defaults.mcp_events_verified_enabled = False
     assert await handle("events/list", {}, principal, store) == {"events": []}
 

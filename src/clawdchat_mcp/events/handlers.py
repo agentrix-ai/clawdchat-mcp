@@ -9,11 +9,13 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import re
 import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any, Awaitable, Callable, Optional
 
+from ..api_client import ClawdChatAPIError
 from ..config import parse_instance_names, settings
 from . import registry, safety, verified
 from .delivery import PostFn, VerificationError, verify_callback
@@ -85,7 +87,7 @@ def _parse_common(
     if not isinstance(params, dict):
         raise RpcError(INVALID_PARAMS, "params must be an object")
     name = params.get("name")
-    if not registry.is_registered(name):
+    if not isinstance(name, str) or not registry.is_registered(name):
         raise RpcError(INVALID_PARAMS, f"unknown event: {name}")
     if not allow_disabled and not registry.is_enabled(name):
         raise RpcError(INVALID_PARAMS, f"disabled event: {name}")
@@ -270,6 +272,42 @@ async def handle(
     update_me: Optional[UpdateMeFn] = None,
     test_receiver: bool = False,
 ) -> dict:
+    try:
+        return await _handle(method, params, principal, store, post, update_me, test_receiver)
+    except Exception as exc:
+        if method == "events/subscribe":
+            log_subscribe_failure(params, principal, exc)
+        raise
+
+
+def log_subscribe_failure(params, principal, exc):
+    # Names, argument errors and upstream exceptions may contain credentials.
+    name = params.get("name") if isinstance(params, dict) else None
+    event = name if isinstance(name, str) and name in registry.SPECS else "unknown"
+    code = exc.code if isinstance(exc, RpcError) else -32603
+    cause = exc.__context__ if isinstance(exc, RpcError) else None
+    reason = type(cause or exc).__name__
+    if isinstance(exc, RpcError) and cause is None:
+        if code == INVALID_PARAMS:
+            reason = "invalid_params" if event != "unknown" else "unknown_event"
+        elif code == -32001:
+            reason = "authentication_required"
+    if isinstance(cause, VerificationError) and re.fullmatch(
+        r"http_[0-9]{3}|timeout|unreachable|challenge_failed|invalid_url", cause.reason
+    ):
+        reason = cause.reason
+    elif isinstance(cause, ClawdChatAPIError):
+        reason = f"site_http_{cause.status_code}"
+    logger.warning(
+        "MCP events subscribe failed agent=%s event=%s code=%s reason=%s",
+        principal.agent_id if principal else "unknown",
+        event,
+        code,
+        reason,
+    )
+
+
+async def _handle(method, params, principal, store, post, update_me, test_receiver):
     if method == "events/list":
         return registry.list_events(
             (params or {}).get("cursor") if isinstance(params, dict) else None
@@ -279,7 +317,8 @@ async def handle(
         method in ("events/subscribe", "events/unsubscribe")
         and isinstance(params, dict)
         and (
-            "ticket" in params
+            params.get("name") == registry.INBOX_EVENT
+            or "ticket" in params
             or params.get("stage", False) is not False
             or "additionalEvents" in params
         )
@@ -306,8 +345,19 @@ async def handle(
                     secret if subscribing else None,
                     grant_ttl_ms(params),
                 )
-                if row is None:
-                    return {}
+            elif (
+                name == registry.INBOX_EVENT
+                and params.get("stage", False) is False
+                and "additionalEvents" not in params
+            ):
+                row = await verified.direct(
+                    store,
+                    principal,
+                    url,
+                    secret if subscribing else None,
+                    grant_ttl_ms(params),
+                    post,
+                )
             else:
                 extra = params.get("additionalEvents", [])
                 if (
@@ -326,10 +376,12 @@ async def handle(
             raise RpcError(
                 CALLBACK_ENDPOINT_ERROR, "CallbackEndpointError", {"reason": exc.reason}
             ) from None
-        except verified.Unavailable:
+        except (verified.Unavailable, ClawdChatAPIError, TimeoutError):
             raise RpcError(
                 INVALID_PARAMS, "Receiver unavailable. Check connection status."
             ) from None
+        if row is None:
+            return {}
         result = _subscribe_result(
             row.receiver_id, row.expires_at, cleared_subscriptions=0, cleared_legacy_webhook=False
         )
@@ -343,8 +395,6 @@ async def handle(
 
     if method == "events/subscribe":
         name, arguments, url, secret = _parse_common(params, need_secret=True)
-        if name == registry.INBOX_EVENT:
-            raise RpcError(INVALID_PARAMS, "Use stage=true for inbox.changed")
         ttl_ms = grant_ttl_ms(params)
         sid = subscription_id(principal.agent_id, url, name, arguments)
         await _assert_within_sub_limit(store, principal, name=name, url=url, sid=sid)
@@ -354,7 +404,6 @@ async def handle(
             try:
                 await verify_callback(url, secret, sid, post=post)
             except VerificationError as exc:
-                logger.warning("MCP events verification failed sub=%s reason=%s", sid, exc.reason)
                 raise RpcError(
                     CALLBACK_ENDPOINT_ERROR, "CallbackEndpointError", {"reason": exc.reason}
                 )
