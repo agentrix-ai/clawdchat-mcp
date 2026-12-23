@@ -342,8 +342,42 @@ async def test_cleanup_unknown_and_missing_fence_pause_even_when_ticket_survives
     assert not site.callbacks and all("/messages" not in p for _, p in site.calls)
 
 
-async def test_renew_and_revoke_are_scoped(site):
+async def test_hidden_legacy_subscription_lifecycle(site, monkeypatch):
+    monkeypatch.setattr(settings, "mcp_events_types_enabled", f"{DM},inbox.changed")
+    monkeypatch.setattr(settings, "mcp_events_max_subs_per_agent", 1)
+    monkeypatch.setattr(settings, "mcp_events_types_advertised", DM)
+    options = dict(post=site.post, update_me=AsyncMock())
+    original = await handle(SUBSCRIBE, params(DM, ttlMs=60000), site.agent, site.store, **options)
+
+    monkeypatch.setattr(settings, "mcp_events_types_advertised", "inbox.changed")
+    catalog = await handle("events/list", {}, site.agent, site.store)
+    assert [event["name"] for event in catalog["events"]] == ["inbox.changed"]
+    entry = {"type": DM, "recipient_id": site.uid, "message_id": "old"}
+    assert await process_entry(entry, site.store, site.tokens, post=site.post) == ["delivered"]
+    assert site.callbacks[-1]["name"] == DM
+
+    renewed = await handle(SUBSCRIBE, params(DM, ttlMs=300000), site.agent, site.store, **options)
+    assert renewed["id"] == original["id"]
+    assert renewed["refreshBefore"] > original["refreshBefore"]
+    await handle(UNSUBSCRIBE, params(DM), site.agent, site.store)
+    assert await site.store.for_agent(site.uid) == []
+
+
+async def test_fresh_direct_subscription_to_hidden_enabled_name_remains_compatible(site, monkeypatch):
+    monkeypatch.setattr(settings, "mcp_events_types_enabled", f"{DM},inbox.changed")
+    monkeypatch.setattr(settings, "mcp_events_types_advertised", "inbox.changed")
+    assert registry.advertised_type_names() == ["inbox.changed"]
+    result = await handle(
+        SUBSCRIBE, params(DM), site.agent, site.store, post=site.post, update_me=AsyncMock()
+    )
+    assert (await site.store.get(result["id"])).name == DM
+
+
+async def test_renew_and_revoke_are_scoped(site, monkeypatch):
+    monkeypatch.setattr(settings, "mcp_events_types_advertised", CHAT)
     await site.activate()
+    monkeypatch.setattr(settings, "mcp_events_types_advertised", "inbox.changed")
+    assert await site.consume(site.entry(event_id="hidden")) == "delivered"
     with pytest.raises(RpcError):
         await handle(
             UNSUBSCRIBE,

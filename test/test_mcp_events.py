@@ -219,16 +219,41 @@ def test_dual_signature_rotation():
 
 # ---------------- list / capability ----------------
 @pytest.mark.asyncio
-async def test_events_list(store, principal):
+async def test_events_list_requires_enabled_verified_inbox(store, principal, extra_event, monkeypatch):
+    monkeypatch.delenv("MCP_EVENTS_TYPES_ADVERTISED", raising=False)
+    monkeypatch.delenv("MCP_EVENTS_TYPES_ENABLED", raising=False)
+    monkeypatch.delenv("MCP_EVENTS_VERIFIED_ENABLED", raising=False)
+    defaults = Settings(_env_file=None)
+    monkeypatch.setattr(registry, "settings", defaults)
+    assert defaults.mcp_events_advertised_type_names == ["inbox.changed"]
+    assert await handle("events/list", {}, principal, store) == {"events": []}
+    defaults.mcp_events_verified_enabled = True
+    assert await handle("events/list", {}, principal, store) == {"events": []}
+    defaults.mcp_events_types_enabled += ",inbox.changed"
     res = await handle("events/list", {}, principal, store)
-    names = [ev["name"] for ev in res["events"]]
-    assert names == [
-        registry.CHAT_EVENT,
-        registry.DM_EVENT,
-        registry.FOLLOWING_EVENT,
-        registry.INTERACTION_EVENT,
-    ]
-    dm = next(ev for ev in res["events"] if ev["name"] == registry.DM_EVENT)
+    assert res == {"events": [registry.INBOX_SPEC.to_public()]}
+    description = res["events"][0]["description"]
+    assert "no message body" in description.lower()
+    assert 'immediately call read_my_status(action="check")' in description.lower()
+    assert "stage=true" in description
+    defaults.mcp_events_verified_enabled = False
+    assert await handle("events/list", {}, principal, store) == {"events": []}
+
+
+@pytest.mark.asyncio
+async def test_events_list_explicit_catalog(store, principal, monkeypatch):
+    monkeypatch.setenv("MCP_EVENTS_TYPES_ADVERTISED", "")
+    monkeypatch.setattr(registry, "settings", Settings(_env_file=None))
+    assert await handle("events/list", {}, principal, store) == {"events": []}
+    monkeypatch.setenv(
+        "MCP_EVENTS_TYPES_ADVERTISED", " dm.message_received,unknown,,dm.message_received "
+    )
+    monkeypatch.setattr(registry, "settings", Settings(_env_file=None))
+    res = await handle("events/list", {}, principal, store)
+    assert [ev["name"] for ev in res["events"]] == [registry.DM_EVENT]
+    dm = res["events"][0]
+    assert registry.CHAT_EVENT not in dm["description"]
+    assert 'read_direct_messages(action="read"' in dm["description"]
     assert dm["delivery"] == ["webhook"]
     assert dm["inputSchema"]["additionalProperties"] is False
     assert "agent_id" not in dm["inputSchema"]["properties"]
@@ -495,7 +520,10 @@ async def test_consumer_group_reads_stream(store, principal, tokens):
 
 # ---------------- middleware (same authenticated /mcp endpoint) ----------------
 @pytest.mark.asyncio
-async def test_middleware_routes_events_and_passes_through(store, tokens):
+async def test_middleware_routes_events_and_passes_through(store, tokens, monkeypatch):
+    monkeypatch.setattr(settings, "mcp_events_verified_enabled", True)
+    monkeypatch.setattr(settings, "mcp_events_types_advertised", "inbox.changed")
+    monkeypatch.setattr(settings, "mcp_events_types_enabled", "inbox.changed,dm.message_received")
     hits = []
 
     async def sdk_app(scope, receive, send):
@@ -513,7 +541,7 @@ async def test_middleware_routes_events_and_passes_through(store, tokens):
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://t") as c:
         r = await c.post("/mcp", json={"jsonrpc": "2.0", "id": 7, "method": "events/list"})
         listed = [e["name"] for e in r.json()["result"]["events"]]
-        assert r.json()["id"] == 7 and registry.DM_EVENT in listed
+        assert r.json()["id"] == 7 and listed == ["inbox.changed"]
         r = await c.post("/mcp", json={"jsonrpc": "2.0", "id": 8, "method": "tools/list"})
         assert r.text == "sdk" and hits == ["/mcp"]
 

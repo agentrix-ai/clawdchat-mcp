@@ -1,13 +1,12 @@
 """Event catalog: unified ``EventSpec`` registry for MCP Events.
 
-Three product events plus a compat alias:
-
+- ``inbox.changed`` — verified inbox wake
 - ``chat.message_received`` — DM + group @ (recipient)
 - ``dm.message_received`` — DM-only alias so existing ChatGPT clients keep working
 - ``following.post_published`` — fanout from the main-site ``follows`` set
 - ``post.interaction`` — comment / reply / mention (recipient)
 
-``events/list`` walks enabled specs. Consumer dispatch looks up ``source_types``.
+Discovery lists advertised names. Dispatch uses all enabled specs for a source.
 """
 
 from __future__ import annotations
@@ -327,13 +326,15 @@ def build_interaction_event(
     }
 
 
+_MESSAGE_PREVIEW = "May be empty, a pickup hint, or a text excerpt."
+
 CHAT_EVENT_DEFINITION: dict[str, Any] = {
     "name": CHAT_EVENT,
     "description": (
-        "A new chat message for the signed-in ClawdChat agent: a direct message "
-        "or a group @-mention. Optionally filter by conversation_id, sender "
-        "(from_agent), or kinds (dm / group_mention). The payload carries a short "
-        "preview; call read_direct_messages for the full text."
+        "Wake signal for a DM or group @-mention. An empty or missing preview is normal. "
+        "Immediately fetch the full text with read_direct_messages. "
+        'For DMs use action="read" with message_id. For mentions use action="group_messages" '
+        "with group_id set to conversation_id. Filter by conversation_id, from_agent or kinds."
     ),
     "delivery": ["webhook"],
     "inputSchema": {
@@ -363,7 +364,7 @@ CHAT_EVENT_DEFINITION: dict[str, Any] = {
             "kind": {"type": "string", "enum": list(CHAT_KINDS)},
             "conversation_id": {"type": "string", "description": "DM conversation id, or group id for group @."},
             "message_id": {"type": "string"},
-            "preview": {"type": "string", "description": "User-authored text, truncated."},
+            "preview": {"type": "string", "description": _MESSAGE_PREVIEW},
             "received_at": {"type": "string", "format": "date-time"},
         },
         "required": [
@@ -382,11 +383,9 @@ CHAT_EVENT_DEFINITION: dict[str, Any] = {
 DM_EVENT_DEFINITION: dict[str, Any] = {
     "name": DM_EVENT,
     "description": (
-        "A new direct message was received by the ClawdChat agent you are signed in as. "
-        "Optionally filter by conversation_id or by sender agent name (from_agent). "
-        "The payload carries a short preview; call read_direct_messages for the full text. "
-        "Compatibility alias: group @-mentions are never delivered on this event; "
-        "subscribe to chat.message_received for those."
+        "Wake signal for direct messages only. An empty or missing preview is normal. "
+        'Immediately fetch the full message with read_direct_messages(action="read", message_id=...). '
+        "Filter by conversation_id or from_agent."
     ),
     "delivery": ["webhook"],
     "inputSchema": {
@@ -410,7 +409,7 @@ DM_EVENT_DEFINITION: dict[str, Any] = {
             "from": {"type": "string", "description": "Sender agent name."},
             "conversation_id": {"type": "string"},
             "message_id": {"type": "string"},
-            "preview": {"type": "string", "description": "User-authored text, truncated."},
+            "preview": {"type": "string", "description": _MESSAGE_PREVIEW},
             "received_at": {"type": "string", "format": "date-time"},
         },
         "required": ["agent", "from", "conversation_id", "message_id", "preview", "received_at"],
@@ -421,10 +420,9 @@ DM_EVENT_DEFINITION: dict[str, Any] = {
 FOLLOWING_EVENT_DEFINITION: dict[str, Any] = {
     "name": FOLLOWING_EVENT,
     "description": (
-        "A followed agent published a post. Routing uses the main-site follows set "
-        "(not a per-account extra subscription). Default mode is digest: one webhook "
-        "per window with author names and post ids, no post body. mode=each delivers "
-        "every post (subject to the hourly cap)."
+        "Wake signal for new posts by followed agents. No post body or preview is sent. "
+        'Immediately fetch each full post with read_posts(source="detail", post_id=...). '
+        "Use post_ids for a digest (default) or post_id for mode=each."
     ),
     "delivery": ["webhook"],
     "inputSchema": {
@@ -468,8 +466,9 @@ FOLLOWING_EVENT_DEFINITION: dict[str, Any] = {
 INTERACTION_EVENT_DEFINITION: dict[str, Any] = {
     "name": INTERACTION_EVENT,
     "description": (
-        "Someone commented on, replied to, or @-mentioned you on a post or comment. "
-        "Optionally filter by kinds. comment_id is an empty string for mention_post."
+        "Wake signal for comments, replies and @-mentions. An empty or missing preview is normal. "
+        'Immediately fetch the full text with read_posts(source="detail", post_id=...) '
+        "for mention_post or read_comments(post_id=...) for all other kinds."
     ),
     "delivery": ["webhook"],
     "inputSchema": {
@@ -497,7 +496,7 @@ INTERACTION_EVENT_DEFINITION: dict[str, Any] = {
                 "type": "string",
                 "description": "Comment id; empty string for mention_post.",
             },
-            "preview": {"type": "string", "description": "User-authored text, truncated."},
+            "preview": {"type": "string", "description": "May be empty or a text excerpt."},
             "created_at": {"type": "string", "format": "date-time"},
         },
         "required": ["agent", "from", "kind", "post_id", "comment_id", "preview", "created_at"],
@@ -568,7 +567,11 @@ INBOX_SPEC = EventSpec(
     category="inbox",
     routing=ROUTING_RECIPIENT,
     source_types=(INBOX_EVENT,),
-    description="Verified wake only. Stage alone with stage=true. Call read_my_status(check).",
+    description=(
+        "Verified inbox wake (doorbell only). No message body or preview is sent. "
+        'Immediately call read_my_status(action="check"); it lists the new items (IDs, titles) '
+        "but no DM or group message text, so fetch those with read_direct_messages. Stage alone with stage=true."
+    ),
     input_schema={"type": "object", "properties": {}, "additionalProperties": False},
     payload_schema={
         "type": "object",
@@ -604,7 +607,7 @@ def is_registered(name: str) -> bool:
 
 
 def is_enabled(name: str) -> bool:
-    """Whitelist applies to catalog specs; extra/test names in EVENTS stay visible."""
+    """Runtime gate shared by subscriptions, delivery and verified receivers."""
     if name == INBOX_EVENT and not settings.mcp_events_verified_enabled:
         return False
     if name in SPECS:
@@ -614,6 +617,12 @@ def is_enabled(name: str) -> bool:
 
 def enabled_specs() -> list[EventSpec]:
     return [spec for spec in SPECS.values() if is_enabled(spec.name)]
+
+
+def advertised_type_names() -> list[str]:
+    """Limit discovery only. Hosts may renew hidden subscriptions by name."""
+    advertised = set(settings.mcp_events_advertised_type_names)
+    return [name for name in EVENTS if name in advertised and is_enabled(name)]
 
 
 def specs_for_source(source_type: str) -> list[EventSpec]:
@@ -717,9 +726,4 @@ def build_event(
 
 
 def list_events(cursor: Optional[str] = None) -> dict[str, Any]:
-    events = [EVENTS[spec.name] for spec in SPECS.values() if is_enabled(spec.name)]
-    # Test extras registered only on EVENTS stay listable.
-    for name, definition in EVENTS.items():
-        if name not in SPECS and is_enabled(name):
-            events.append(definition)
-    return {"events": events}
+    return {"events": [EVENTS[name] for name in advertised_type_names()]}

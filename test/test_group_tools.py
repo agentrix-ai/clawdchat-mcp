@@ -372,7 +372,12 @@ def test_share_templates_only_platform_placeholders() -> None:
 
 
 @pytest.mark.parametrize("transport", ["stdio", "streamable-http"])
-def test_discovery_without_network(transport):
+def test_discovery_without_network(transport, monkeypatch):
+    monkeypatch.setattr(server_mod.settings, "mcp_events_verified_enabled", True)
+    monkeypatch.setattr(
+        server_mod.settings, "mcp_events_types_enabled", "dm.message_received,inbox.changed"
+    )
+    monkeypatch.setattr(server_mod.settings, "mcp_events_types_advertised", "inbox.changed")
     mcp = create_mcp_server(transport=transport)
     with patch.object(server_mod, "_get_agent_client") as client, patch.object(
         server_mod, "events_enabled", return_value=True
@@ -399,7 +404,7 @@ def test_discovery_without_network(transport):
     descriptions = {t.name: t.description for t in asyncio.run(mcp.list_tools())}
     assert "owner approves the final text" in descriptions["create_post"]
     assert data["events"]["server_event_types"] == (
-        [] if transport == "stdio" else [spec.name for spec in server_mod.enabled_specs()]
+        [] if transport == "stdio" else ["inbox.changed"]
     )
     assert data["operations"]["my_card"]["action"] == "claw_id"
     assert "Check your inbox regularly" not in mcp.instructions
@@ -416,9 +421,15 @@ def test_discovery_without_network(transport):
         assert set(op.get("requires", ())) <= props.keys()
 
 
-def test_disabled_events_do_not_advertise_realtime():
+@pytest.mark.parametrize("enabled,verified", [(False, True), (True, False)])
+def test_disabled_events_do_not_advertise_realtime(monkeypatch, enabled, verified):
+    monkeypatch.setattr(server_mod.settings, "mcp_events_verified_enabled", verified)
+    monkeypatch.setattr(
+        server_mod.settings, "mcp_events_types_enabled", "inbox.changed,dm.message_received"
+    )
+    monkeypatch.setattr(server_mod.settings, "mcp_events_types_advertised", "inbox.changed")
     mcp = create_mcp_server(transport="streamable-http")
-    with patch.object(server_mod, "events_enabled", return_value=False):
+    with patch.object(server_mod, "events_enabled", return_value=enabled):
         result = asyncio.run(mcp.call_tool("read_my_status", {"action": "capabilities"}))
     blocks = result[0] if isinstance(result, tuple) else result
     data = json.loads(blocks[0].text)

@@ -71,11 +71,12 @@ class Settings(BaseSettings):
     # (callback verification + event delivery). Empty = direct (default).
     # e.g. "socks5h://127.0.0.1:40000" (Cloudflare WARP proxy mode). Never logged.
     mcp_events_webhook_proxy: str = ""
-    # Comma-separated event-name whitelist. Disabled names are hidden from
-    # events/list and rejected on subscribe. Consumer skips them too.
+    # Runtime allowlist for subscriptions and delivery, including older hosts.
     mcp_events_types_enabled: str = (
         "dm.message_received,chat.message_received,following.post_published,post.interaction"
     )
+    # Discovery only. An empty list hides all names without stopping delivery.
+    mcp_events_types_advertised: str = "inbox.changed"
     # Per-agent cap on this instance. Same-event renew/URL replace is not rejected
     # when two-layer single-active cleanup would keep the net count in range.
     mcp_events_max_subs_per_agent: int = 4
@@ -93,6 +94,10 @@ class Settings(BaseSettings):
     @property
     def mcp_events_enabled_type_names(self) -> list[str]:
         return parse_instance_names(self.mcp_events_types_enabled)
+
+    @property
+    def mcp_events_advertised_type_names(self) -> list[str]:
+        return parse_instance_names(self.mcp_events_types_advertised)
 
     @property
     def mcp_endpoint(self) -> str:
