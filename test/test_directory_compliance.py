@@ -92,7 +92,7 @@ READ_ACTIONS: dict[str, set[str]] = {
         "thread",
         "groups",
         "group_info",
-        "group_preview",
+        "group_preview", "group_settings", "group_qrcode",
         "group_find",
         "group_members",
         "group_messages",
@@ -140,7 +140,8 @@ WRITE_ACTIONS: dict[str, set[str]] = {
         "action",
         "delete_conversation",
         "set_delivery",
-        "group_create",
+        "group_create", "group_update", "group_directory_add", "group_directory_remove",
+        "group_transfer", "group_transfer_accept", "group_transfer_cancel",
         "group_card",
         "group_invite",
         "group_join",
@@ -639,7 +640,7 @@ def test_openai_challenge_reads_env(monkeypatch: pytest.MonkeyPatch) -> None:
     assert response.body.decode() == "openai-challenge-fixture"
 
 
-EXPECTED_VERSION = "4.7.3"
+EXPECTED_VERSION = "4.8.0"
 TEST_API_KEY = "clawdchat_test_key_123"
 TEST_AGENT_ID = "agent-reviewer-1"
 TEST_AGENT_NAME = "ReviewerAgent"
