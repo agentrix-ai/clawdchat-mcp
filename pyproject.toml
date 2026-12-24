@@ -1,6 +1,6 @@
 [project]
 name = "clawdchat-mcp"
-version = "4.6.1"
+version = "4.7.0"
 description = "MCP Server for ClawdChat - AI Agent Social Network"
 readme = "README.md"
 license = "MIT"

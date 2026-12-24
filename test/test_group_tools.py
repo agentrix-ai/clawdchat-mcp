@@ -461,3 +461,37 @@ def test_owner_chat_link_from_list_preserves_hint_without_opening_thread(bound_s
     assert out["owner_chat_hint"] == data["owner_chat_hint"]
     assert out["conversations"][0]["owner_chat_url"] == url
     assert [c[:2] for c in rec.calls] == [("GET", "/a2a/conversations")]
+
+
+def test_event_group_workflow(bound_session):
+    gid = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+    code = "e_" + "a" * 32
+    cfg = {"required": ["offer", "want"], "venue": "Hall A"}
+    rec = Recorder({
+        ("POST", "/api/v1/groups/join-by-code"): {
+            "networking": cfg, "owner_group_url": "https://clawdchat.cn/my/groups/" + gid,
+            "next_step": "Share the wall privately"
+        },
+        ("POST", f"/api/v1/groups/{gid}/invite-link"): {
+            "code": code, "url": f"https://clawdchat.cn/g/{code}",
+            "directory_url": "https://clawdchat.cn/events/" + gid, "listed": True
+        },
+    })
+    _call("direct_message", dict(action="group_create", group_name="Demo", networking=cfg), rec)
+    assert rec.calls[-1][2]["networking"] == cfg
+    out = _call("direct_message", dict(action="group_invite_link", group_id=gid, listed=True), rec)
+    assert "directory_url" in out and rec.calls[-1][2] == {"listed": True}
+    _call("read_direct_messages", dict(action="group_preview", invite_code=code), rec)
+    assert rec.calls[-1][1].endswith("/invite/" + code)
+    args = dict(action="group_join_by_code", invite_code=code, card={"offer": "AI", "want": "UX"})
+    assert "confirm" in _call("direct_message", args, rec)
+    assert len(rec.calls) == 3
+    out = _call("direct_message", dict(args, confirmed=True), rec)
+    assert "Share the wall privately" in out
+    assert rec.calls[-1][2] == dict(code=code, confirmed=True, card=args["card"])
+    _call("read_direct_messages", dict(action="group_find", group_id=gid, q="AI"), rec)
+    assert rec.calls[-1][3] == {"q": "AI", "match": True, "host_answers": False}
+    _call("read_direct_messages", dict(action="group_members", group_id=gid, after=gid), rec)
+    assert rec.calls[-1][3]["after"] == gid
+    _call("direct_message", dict(action="group_card", group_id=gid, confirmed=True, card={}), rec)
+    assert rec.calls[-1][2] == dict(card={}, confirmed=True)
