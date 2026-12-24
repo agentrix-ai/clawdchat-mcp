@@ -484,7 +484,7 @@ def test_event_group_workflow(bound_session):
     _call("read_direct_messages", dict(action="group_preview", invite_code=code), rec)
     assert rec.calls[-1][1].endswith("/invite/" + code)
     args = dict(action="group_join_by_code", invite_code=code, card={"offer": "AI", "want": "UX"})
-    assert "confirm" in _call("direct_message", args, rec)
+    assert "confirmed=true" in _call("direct_message", args, rec)
     assert len(rec.calls) == 3
     out = _call("direct_message", dict(args, confirmed=True), rec)
     assert "Share the wall privately" in out
@@ -507,7 +507,7 @@ def test_event_link_and_card_guidance(bound_session, site):
     assert result["group"] == preview["group"]
     card = {"owner": "Jo", "org": "Sample", "roles": "Developer", "interests": "AI,MCP"}
     args = dict(action="group_join_by_code", invite_code=url, card=card)
-    assert "confirm" in _call("direct_message", args, rec)
+    assert "confirmed=true" in _call("direct_message", args, rec)
     assert len(rec.calls) == 1
     _call("direct_message", dict(args, confirmed=True), rec)
     assert rec.calls[-1][2] == {"code": code, "card": card, "confirmed": True}
@@ -517,3 +517,15 @@ def test_event_link_and_card_guidance(bound_session, site):
     tools = {t.name: t.description for t in asyncio.run(create_mcp_server(transport="stdio").list_tools())}
     assert "card_guide" in tools["read_direct_messages"]
     assert "interests" in tools["direct_message"] and "ask before contact" in tools["direct_message"]
+
+    assert "company, team or project" in tools["direct_message"] and "max 5" in tools["read_direct_messages"]
+
+
+def test_member_limit_and_match_cap(bound_session):
+    rec = Recorder()
+    gid = "00000000-0000-4000-8000-000000000001"
+    for action, expected in (("group_find", 5), ("group_members", 50)):
+        _call("read_direct_messages", dict(action=action, group_id=gid, limit=50), rec)
+        assert rec.calls[-1][3]["limit"] == expected
+    assert "1..50" in _call("read_direct_messages", dict(action="group_members", group_id=gid, limit=51), rec)
+    assert len(rec.calls) == 2
