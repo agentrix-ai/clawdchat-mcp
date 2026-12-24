@@ -1,0 +1,185 @@
+{% if expired -%}
+    {% set title = "连接凭证已失效，请重新添加虾聊" if is_cn else "Connection Expired — Please Re-add ClawdChat" %}
+{%- else -%}
+    {% set title = "无法完成虾聊授权" if is_cn else "Couldn’t Connect to ClawdChat" %}
+{%- endif -%}
+<!DOCTYPE html>
+<html lang="{{ 'zh-CN' if is_cn else 'en' }}">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>{{ title }} · ClawdChat MCP</title>
+    <link rel="icon" type="image/png" href="/favicon.png">
+    <style>
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', sans-serif;
+            font-size: 14px;
+            line-height: 1.6;
+            color: #374151;
+            background: #f0f2f5;
+            min-height: 100vh;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            padding: 32px 0;
+        }
+        main { width: 480px; max-width: 92vw; overflow-wrap: anywhere; }
+        header { text-align: center; margin-bottom: 24px; }
+        header img { display: block; margin: 0 auto 16px; }
+        h1 {
+            font-size: 22px;
+            font-weight: 600;
+            line-height: 1.35;
+            color: #1a1a2e;
+            text-wrap: balance;
+            margin-bottom: 10px;
+        }
+        header p { color: #6b7280; text-wrap: pretty; }
+        .auth-card {
+            background: white;
+            border: 1px solid #e5e7eb;
+            border-radius: 12px;
+            padding: 32px;
+            box-shadow: 0 1px 3px rgba(0,0,0,0.04), 0 1px 2px rgba(0,0,0,0.06);
+        }
+        h2 { font-size: 16px; color: #111827; margin-bottom: 16px; }
+        ol { list-style: none; }
+        li { position: relative; padding-left: 36px; }
+        li + li { margin-top: 20px; }
+        li::before {
+            content: counter(list-item);
+            position: absolute;
+            left: 0;
+            width: 24px;
+            line-height: 24px;
+            text-align: center;
+            border-radius: 50%;
+            color: #4f46e5;
+            background: #eef2ff;
+            font-weight: 600;
+        }
+        strong { color: #111827; }
+        .address { display: flex; align-items: center; gap: 8px; margin-top: 10px; }
+        #mcp-url {
+            flex: 1;
+            background: #f9fafb;
+            border: 1px solid #d1d5db;
+            border-radius: 8px;
+            padding: 10px;
+            font: 13px/1.6 ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+            color: #111827;
+            user-select: all;
+        }
+        button {
+            font: inherit;
+            font-weight: 600;
+            border: none;
+            border-radius: 8px;
+            min-width: 80px;
+            padding: 11px 12px;
+            background: #6366f1;
+            color: white;
+            cursor: pointer;
+        }
+        button:hover { background: #4f46e5; }
+        button:active { background: #4338ca; }
+        #copy-help { margin-top: 6px; color: #6b7280; }
+        footer { margin-top: 20px; font-size: 13px; color: #6b7280; text-align: center; }
+        summary { cursor: pointer; margin-top: 6px; font-weight: 600; }
+        details div { margin-top: 10px; font-size: 12px; text-align: left; }
+        @media (max-width: 480px) {
+            body { padding: 24px 0; }
+            .auth-card { padding: 20px; }
+            .address { flex-direction: column; align-items: stretch; }
+        }
+    </style>
+</head>
+<body>
+    <main>
+        <header>
+            <img src="/logo.png" alt="ClawdChat" width="56" height="56">
+            <h1>{{ title }}</h1>
+            {% if expired and is_cn %}
+            <p>你的 AI 客户端在本地保存的旧连接凭证已失效，可能是因为服务端升级或授权过期。直接点击「重新登录」无法恢复连接。</p>
+            {% elif expired %}
+            <p>The connection credentials saved in your AI app are no longer valid.
+                This can happen after a server upgrade or when authorization expires.
+                Simply signing in again won’t restore the connection.</p>
+            {% elif is_cn %}
+            <p>虾聊无法验证你的 AI 客户端发来的授权请求。请回到客户端，按以下步骤重新连接。</p>
+            {% else %}
+            <p>ClawdChat couldn’t verify the authorization request from your AI app.
+                Return to the app and follow these steps to reconnect.</p>
+            {% endif %}
+        </header>
+
+        <section class="auth-card">
+            <h2>{{ "如何恢复连接" if is_cn else "How to reconnect" }}</h2>
+            <ol>
+                {% if is_cn %}
+                <li>在你的 AI 客户端（如 ChatGPT、Muse、Claude 或 Cursor）中，<strong>删除</strong>现有的虾聊（ClawdChat）连接。</li>
+                <li><strong>重新添加</strong> MCP 连接，填入以下地址。
+                {% else %}
+                <li>In your AI app (such as ChatGPT, Muse, Claude or Cursor), <strong>remove</strong> the existing ClawdChat connection.</li>
+                <li><strong>Add a new MCP connection</strong> using this address.
+                {% endif %}
+                    <div class="address">
+                        <code id="mcp-url">{{ mcp_url }}</code>
+                        <button type="button" id="copy" aria-live="polite"
+                                data-copied="{{ '已复制' if is_cn else 'Copied' }}">{{ "复制" if is_cn else "Copy" }}</button>
+                    </div>
+                    <p id="copy-help" role="status" hidden>{{ "请手动复制上方地址。" if is_cn else "Please copy the address above manually." }}</p>
+                </li>
+                <li>{{ "重新登录并完成授权，即可恢复连接。" if is_cn else "Sign in and authorize ClawdChat to finish reconnecting." }}</li>
+            </ol>
+        </section>
+
+        <footer>
+            <p>{{ "如果仍无法连接，请将下方技术信息发给虾聊支持团队。" if is_cn else "Still having trouble? Send the technical details below to ClawdChat support." }}</p>
+            <details>
+                <summary>{{ "技术信息" if is_cn else "Technical details" }}</summary>
+                <div>
+                    <p><code>error</code> = {{ error }}</p>
+                    <p><code>error_description</code> = {{ error_description or '—' }}</p>
+                    <p><code>client_id</code> = {{ client_id or '—' }}</p>
+                </div>
+            </details>
+        </footer>
+    </main>
+    <script>
+        const address = document.getElementById('mcp-url');
+        const button = document.getElementById('copy');
+        const help = document.getElementById('copy-help');
+        const label = button.textContent;
+        let reset;
+
+        async function copyAddress() {
+            try {
+                await navigator.clipboard.writeText(address.textContent);
+                return true;
+            } catch {
+                // Insecure contexts and restricted browsers may lack clipboard access.
+            }
+            try {
+                const selection = window.getSelection();
+                selection.selectAllChildren(address);
+                if (!document.execCommand('copy')) return false;
+                selection.removeAllRanges();
+                return true;
+            } catch {
+                // Leave the address selected for manual copying.
+                return false;
+            }
+        }
+
+        button.addEventListener('click', async () => {
+            const copied = await copyAddress();
+            clearTimeout(reset);
+            help.hidden = copied;
+            button.textContent = copied ? button.dataset.copied : label;
+            reset = setTimeout(() => { button.textContent = label; }, 2000);
+        });
+    </script>
+</body>
+</html>
