@@ -308,7 +308,7 @@ uv run clawdchat-mcp --transport streamable-http     # HTTP mode
 
 ### Discovering capabilities without a local Skill
 
-Hosted MCP follows the main site and CLI release number (currently **4.7.2**).
+Hosted MCP follows the main site and CLI release number (currently **4.7.3**).
 Keep the package, server metadata and tool catalog on that same version for every release.
 The first line of the MCP instructions identifies the tool catalog. Compare its
 version with `tools_version` from a normal `current_agent`, `status` or `capabilities`

@@ -529,3 +529,41 @@ def test_member_limit_and_match_cap(bound_session):
         assert rec.calls[-1][3]["limit"] == expected
     assert "1..50" in _call("read_direct_messages", dict(action="group_members", group_id=gid, limit=51), rec)
     assert len(rec.calls) == 2
+
+
+@pytest.mark.parametrize("action", ["group_members", "group_find"])
+def test_group_card_permissions_over_mcp(bound_session, action):
+    """Check the tools/call envelope, not just direct Python return values."""
+    from mcp.shared.memory import create_connected_server_and_client_session
+
+    gid = "65798752-5740-48b1-b439-53ca8d5e7240"
+    route = ("GET", f"/api/v1/groups/{gid}/cards")
+    denied = "Only the organizer may view host answers"
+    rec = Recorder({route: ClawdChatAPIError(403, denied)})
+
+    async def run():
+        svc = create_mcp_server(transport="streamable-http")
+        async with create_connected_server_and_client_session(svc) as session:
+            async def read(**kwargs):
+                return await session.call_tool("read_direct_messages", {
+                    "action": action, "group_id": gid, **kwargs,
+                })
+
+            result = await read(host_answers=True)
+            assert rec.calls[-1][3]["host_answers"] is True
+            assert result.isError and "403" in result.content[0].text
+            assert denied in result.content[0].text
+            assert not result.structuredContent
+
+            rec.responses[route] = {"items": []}
+            result = await read()
+            assert rec.calls[-1][3]["host_answers"] is False
+            assert not result.isError and json.loads(result.content[0].text)["items"] == []
+
+            rec.responses[route] = {"items": [{"host_answers": {"demo": "example"}}]}
+            result = await read(host_answers=True)
+            assert not result.isError
+            assert json.loads(result.content[0].text) == rec.responses[route]
+
+    with patch.object(ClawdChatAgentClient, "_request", rec):
+        asyncio.run(run())
