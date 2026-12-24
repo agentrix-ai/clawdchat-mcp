@@ -45,7 +45,7 @@ class EventsMiddleware:
         principal = None
         dispatched = False
         try:
-            principal = self._principal(scope)
+            principal = await self.token_store.run(self._principal, scope)
             if principal is None:
                 raise RpcError(-32001, "Authentication required: select an agent first")
             store = self.get_store()

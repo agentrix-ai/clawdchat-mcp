@@ -171,17 +171,15 @@ async def update(store, row, **changes):
     return updated
 
 
-def agent_api(tokens, agent_id, client_id):
-    # Use a currently live grant, never copy an agent credential into a ticket.
-    for grant in list(tokens.access_tokens.values()):
-        if (
-            grant.agent_id == agent_id
-            and grant.client_id == client_id
-            and (not grant.expires_at or grant.expires_at > time.time())
-            and grant.agent_api_key
-        ):
-            return ClawdChatAgentClient(settings.clawdchat_api_url, grant.agent_api_key)
-    raise Unavailable
+async def agent_api(tokens, agent_id, client_id):
+    # Recheck the live grant on every attempt. Never cache a credential in a ticket.
+    try:
+        grant = await tokens.run(tokens.find_binding, agent_id, client_id)
+    except RuntimeError:
+        raise Unavailable from None
+    if not grant:
+        raise Unavailable
+    return ClawdChatAgentClient(settings.clawdchat_api_url, grant.agent_api_key)
 
 
 async def status(api, agent_id, *, legacy=False):
@@ -426,7 +424,7 @@ def legacy_post(store, tokens, sub, post: PostFn | None):
 
     async def guarded(url, body, headers):
         async with lease(store, sub.agent_id, legacy_sub=sub) as check:
-            api = agent_api(tokens, sub.agent_id, sub.client_id)
+            api = await agent_api(tokens, sub.agent_id, sub.client_id)
             await status(api, sub.agent_id, legacy=True)
             await check()
             return await (post or safe_post)(url, body, headers)

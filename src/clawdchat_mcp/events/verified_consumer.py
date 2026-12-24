@@ -41,12 +41,12 @@ async def _probe(store, tokens, row, data, generation, payload, post):
     version, code = payload["version"], payload["code"]
     if not isinstance(code, str) or not code.strip() or len(code) > 128:
         return "invalid"
-    api = verified.agent_api(tokens, row.agent_id, data["client_id"])
+    api = await verified.agent_api(tokens, row.agent_id, data["client_id"])
     await _pending(api, row, version)
     # Only a fresh Standard Webhooks challenge goes outside the bridge. Its random
     # nonce is independent of the private site receipt and cannot activate a route.
     await delivery.verify_callback(data["url"], data["secret"], row.receiver_id, post=post)
-    api = verified.agent_api(tokens, row.agent_id, data["client_id"])
+    api = await verified.agent_api(tokens, row.agent_id, data["client_id"])
     await _pending(api, row, version)
     await verified.ready(store)
     if await store.redis.exists(verified.fence(row.agent_id) + ":sending"):
@@ -103,7 +103,7 @@ async def _deliver(store, tokens, row, data, event, post, sleep):
         async with verified.lease(store, row.agent_id, row=row) as check:
             if await store.redis.exists(sent):
                 raise Duplicate
-            api = verified.agent_api(tokens, row.agent_id, data["client_id"])
+            api = await verified.agent_api(tokens, row.agent_id, data["client_id"])
             await verified.live(api, row)
             await check()
             response = await (post or delivery.safe_post)(url, body, headers)

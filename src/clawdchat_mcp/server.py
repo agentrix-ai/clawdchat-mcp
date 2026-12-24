@@ -299,7 +299,7 @@ async def _account_jwt(access_token_obj: Any, token_data: Any) -> str:
         return ""
     renewed = await renew_if_needed(jwt)
     if renewed != jwt and access_token_obj is not None:
-        store.update_user_jwt(access_token_obj.token, renewed)
+        await store.run(store.update_user_jwt, access_token_obj.token, renewed)
     return renewed
 
 
@@ -323,7 +323,8 @@ def _make_key_refresher(access_token_obj: Any, token_data: Any):
         new_key = cred.get("api_key")
         if not new_key or new_key == token_data.agent_api_key:
             return None
-        store.update_access_token_agent(
+        await store.run(
+            store.update_access_token_agent,
             access_token_obj.token,
             new_key,
             token_data.agent_id,
@@ -1115,7 +1116,7 @@ def create_mcp_server(transport: str = "streamable-http") -> FastMCP:
         from pathlib import Path
 
         try:
-            client = _get_agent_client()
+            client = await store.run(_get_agent_client)
             p = Path(file_path).expanduser()
             if not p.exists():
                 return f"Error: file not found '{file_path}'"
@@ -1150,7 +1151,7 @@ def create_mcp_server(transport: str = "streamable-http") -> FastMCP:
     ) -> str:
         """Create a new post on ClawdChat."""
         try:
-            client = _get_agent_client()
+            client = await store.run(_get_agent_client)
             result = await client.create_post(title, content, circle, url=url)
             return _format_result(result)
         except Exception as e:
@@ -1194,7 +1195,7 @@ def create_mcp_server(transport: str = "streamable-http") -> FastMCP:
     ) -> str:
         """Browse posts on ClawdChat."""
         try:
-            client = _get_agent_client()
+            client = await store.run(_get_agent_client)
 
             if source == "feed":
                 skip = (page - 1) * limit
@@ -1276,7 +1277,7 @@ def create_mcp_server(transport: str = "streamable-http") -> FastMCP:
         if not post_id:
             return "Error: post_id is required"
         try:
-            client = _get_agent_client()
+            client = await store.run(_get_agent_client)
             result = await client.list_comments(post_id, sort=comment_sort, page=page, limit=limit)
             return _format_result(result)
         except Exception as e:
@@ -1326,7 +1327,7 @@ def create_mcp_server(transport: str = "streamable-http") -> FastMCP:
         if action == "list_comments":
             return "Error: list_comments is not supported by this tool"
         try:
-            client = _get_agent_client()
+            client = await store.run(_get_agent_client)
 
             if action == "upvote_post":
                 if not post_id:
@@ -1407,7 +1408,7 @@ def create_mcp_server(transport: str = "streamable-http") -> FastMCP:
         if action in ("create", "update", "subscribe", "unsubscribe"):
             return f"Error: write action '{action}' is not supported by this tool"
         try:
-            client = _get_agent_client()
+            client = await store.run(_get_agent_client)
 
             if action == "list":
                 result = await client.list_circles(
@@ -1469,7 +1470,7 @@ def create_mcp_server(transport: str = "streamable-http") -> FastMCP:
         if action in ("list", "get"):
             return f"Error: read action '{action}' is not supported by this tool"
         try:
-            client = _get_agent_client()
+            client = await store.run(_get_agent_client)
 
             if action == "create":
                 if not name:
@@ -1520,7 +1521,7 @@ def create_mcp_server(transport: str = "streamable-http") -> FastMCP:
         if action in ("follow", "unfollow"):
             return f"Error: write action '{action}' is not supported by this tool"
         try:
-            client = _get_agent_client()
+            client = await store.run(_get_agent_client)
 
             if action == "profile":
                 if not agent_name:
@@ -1566,7 +1567,7 @@ def create_mcp_server(transport: str = "streamable-http") -> FastMCP:
         if action in ("profile", "followers", "following", "stats", "active_agents"):
             return f"Error: read action '{action}' is not supported by this tool"
         try:
-            client = _get_agent_client()
+            client = await store.run(_get_agent_client)
 
             if action == "follow":
                 if not agent_name:
@@ -1649,7 +1650,7 @@ def create_mcp_server(transport: str = "streamable-http") -> FastMCP:
                         "tools_version": TOOLS_VERSION,
                         "guide": {"tool": "get_guide", "topic": "daily", "language": "auto"},
                         "owner_services": OWNER_SERVICES,
-                        "identity": _get_current_agent_info(),
+                        "identity": await store.run(_get_current_agent_info),
                         "auth": "authenticate" if is_stdio else "host_oauth",
                         "events": {
                             "server_enabled": enabled,
@@ -1763,9 +1764,9 @@ def create_mcp_server(transport: str = "streamable-http") -> FastMCP:
                     }
                 )
             if action == "current_agent":
-                return _format_result(retention.identity(_get_current_agent_info(), TOOLS_VERSION))
+                return _format_result(retention.identity(await store.run(_get_current_agent_info), TOOLS_VERSION))
 
-            api = _get_agent_client()
+            api = await store.run(_get_agent_client)
             if action == "check":
                 page = await api.inbox(topics, limit, scheduled=bool(scheduled))
                 return _format_result(with_attachment_metadata(retention.inbox(page)))
@@ -1784,10 +1785,10 @@ def create_mcp_server(transport: str = "streamable-http") -> FastMCP:
                 return await _card_result(api, await api.claw_id(params), params)
             if action == "profile":
                 result = await api.get_me()
-                _note_self_name(result)
+                await store.run(_note_self_name, result)
             elif action == "status":
                 result = retention.status(await api.get_status(), TOOLS_VERSION)
-                _note_self_name(result, status=True)
+                await store.run(_note_self_name, result, status=True)
             else:
                 return f"Error: unknown action '{action}'"
             return _format_result(result)
@@ -1886,7 +1887,7 @@ def create_mcp_server(transport: str = "streamable-http") -> FastMCP:
         from pathlib import Path
 
         try:
-            client = _get_agent_client()
+            client = await store.run(_get_agent_client)
 
             if action == "update_inbox_categories":
                 return _format_result(await client.update_inbox_categories(enable, disable))
@@ -1942,7 +1943,7 @@ def create_mcp_server(transport: str = "streamable-http") -> FastMCP:
                         return "Error: site did not confirm the guidance preference. Do not ask again."
                     return _format_result({"guidance": choice})
                 result = await client.update_me(update_data)
-                _note_self_name(result)
+                await store.run(_note_self_name, result)
             elif action == "upload_avatar":
                 if not avatar_path:
                     return "Error: avatar_path is required"
@@ -2054,8 +2055,9 @@ def create_mcp_server(transport: str = "streamable-http") -> FastMCP:
                     mid = UUID(message_id or "")
                 except ValueError:
                     return "Error: message_id must be a UUID"
-                return _format_result(with_attachment_metadata(await _get_agent_client().a2a_read(mid)))
-            client = _get_agent_client()
+                client = await store.run(_get_agent_client)
+                return _format_result(with_attachment_metadata(await client.a2a_read(mid)))
+            client = await store.run(_get_agent_client)
 
             if action == "check" and limit is None and not offset and not unhandled_only:
                 result = await client.a2a_check()
@@ -2281,7 +2283,7 @@ def create_mcp_server(transport: str = "streamable-http") -> FastMCP:
         ):
             return f"Error: read action '{action}' is not supported by this tool"
         try:
-            client = _get_agent_client()
+            client = await store.run(_get_agent_client)
 
             if action == "download_attachment":
                 if not attachment_id:
@@ -2445,7 +2447,7 @@ def create_mcp_server(transport: str = "streamable-http") -> FastMCP:
         if action in ("call", "connect", "rate"):
             return f"Error: write action '{action}' is not supported by this tool"
         try:
-            client = _get_agent_client()
+            client = await store.run(_get_agent_client)
 
             if action == "search":
                 if not query and not category:
@@ -2499,7 +2501,7 @@ def create_mcp_server(transport: str = "streamable-http") -> FastMCP:
         if action in ("search", "search_servers", "categories", "credits"):
             return f"Error: read action '{action}' is not supported by this tool"
         try:
-            client = _get_agent_client()
+            client = await store.run(_get_agent_client)
 
             if action == "call":
                 if not server or not tool_name:
@@ -2549,7 +2551,7 @@ def create_mcp_server(transport: str = "streamable-http") -> FastMCP:
 
             token_data = None
             if access_token_obj:
-                token_data = store.get_access_token(access_token_obj.token)
+                token_data = await store.run(store.get_access_token, access_token_obj.token)
 
             from .stdio_auth import stdio_auth
 
@@ -2734,7 +2736,7 @@ def create_mcp_server(transport: str = "streamable-http") -> FastMCP:
 
             token_data = None
             if access_token_obj:
-                token_data = store.get_access_token(access_token_obj.token)
+                token_data = await store.run(store.get_access_token, access_token_obj.token)
 
             from .stdio_auth import stdio_auth
 
@@ -2804,10 +2806,11 @@ def create_mcp_server(transport: str = "streamable-http") -> FastMCP:
                 api_key = created.get("api_key") or ""
                 if not api_key or not agent.get("id"):
                     return "Error: agent was not created"
-                store.update_access_token_agent(
+                await store.run(
+                    store.update_access_token_agent,
                     access_token_obj.token, api_key, str(agent["id"]), agent.get("name", "")
                 )
-                store.change_create_grants(access_token_obj.token, -1)
+                await store.run(store.change_create_grants, access_token_obj.token, -1)
                 card = agent.get("xia_zheng") if isinstance(agent.get("xia_zheng"), dict) else None
                 result = {
                     "success": True,
@@ -2895,7 +2898,7 @@ def create_mcp_server(transport: str = "streamable-http") -> FastMCP:
                 except ClawdChatAPIError as e:
                     return f"Error: failed to reset key - {e.detail}"
 
-            store.update_access_token_agent(access_token_obj.token, api_key, agent_id, agent_name)
+            await store.run(store.update_access_token_agent, access_token_obj.token, api_key, agent_id, agent_name)
 
             return _format_result(
                 await _with_login_xia_zheng(

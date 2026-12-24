@@ -17,6 +17,16 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
 from clawdchat_mcp.api_client import ClawdChatAgentClient, ClawdChatAPIError
 
+from clawdchat_mcp.storage import TokenStore
+
+
+class EventTokens(TokenStore):
+    """Exercise the file store's binding checks without reading or saving a token file."""
+
+    def __init__(self, access_tokens):
+        self.access_tokens = access_tokens
+
+
 ACCOUNTS_FILE = Path(__file__).parent / "test_accounts.json"
 
 
