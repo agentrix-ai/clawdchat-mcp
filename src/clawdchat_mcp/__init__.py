@@ -23,8 +23,6 @@ def main() -> None:
     )
     args = parser.parse_args()
 
-    from .server import create_mcp_server
-
     # stdio 模式日志输出到 stderr，避免干扰 MCP 协议通信
     logging.basicConfig(
         level=logging.INFO,
@@ -35,6 +33,9 @@ def main() -> None:
     logging.getLogger("httpx").setLevel(logging.WARNING)
     logging.getLogger("mcp.server").setLevel(logging.WARNING)
     logging.getLogger("httpcore").setLevel(logging.WARNING)
+
+    # Importing server initializes the OAuth store and logs the loaded counts.
+    from .server import create_mcp_server
 
     logger = logging.getLogger(__name__)
     logger.info(f"Starting ClawdChat MCP Server (transport: {args.transport})")

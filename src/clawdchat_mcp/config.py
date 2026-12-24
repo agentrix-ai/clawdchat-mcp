@@ -37,6 +37,9 @@ class Settings(BaseSettings):
     mcp_server_port: int = 8347
     mcp_server_url: str = "http://localhost:8347"
 
+    # Empty keeps OAuth state in the project root.
+    oauth_data_dir: str = ""
+
     # Fernet key (urlsafe base64, 32 bytes) for agent API keys / user JWTs at rest in
     # the OAuth tokens file. Empty → a key file is generated next to the tokens file.
     mcp_token_encryption_key: str = ""

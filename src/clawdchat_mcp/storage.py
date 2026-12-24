@@ -14,6 +14,7 @@ import json
 import logging
 import os
 import secrets
+import tempfile
 import time
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
@@ -23,35 +24,92 @@ from cryptography.fernet import Fernet, InvalidToken
 
 logger = logging.getLogger(__name__)
 
-# Persistence files (sibling to project root)
+# Keep the legacy paths for callers that override individual files.
 _DATA_DIR = Path(__file__).parent.parent.parent
 CLIENTS_FILE = _DATA_DIR / ".oauth_clients.json"
 TOKENS_FILE = _DATA_DIR / ".oauth_tokens.json"
 TOKEN_KEY_FILE = _DATA_DIR / ".oauth_token_key"
 
+_DEFAULT_FILES = (CLIENTS_FILE, TOKENS_FILE, TOKEN_KEY_FILE)
+
 _ENC_PREFIX = "enc:v1:"
 _SECRET_FIELDS = ("agent_api_key", "user_jwt")
 
 
-def _load_fernet() -> Fernet:
+def _storage_files() -> tuple[Path, Path, Path]:
     from .config import settings
 
-    key = (settings.mcp_token_encryption_key or "").strip()
+    # Bind paths once per store, so later environment changes cannot redirect saves.
+    raw = os.getenv("OAUTH_DATA_DIR", settings.oauth_data_dir).strip()
+    files = (CLIENTS_FILE, TOKENS_FILE, TOKEN_KEY_FILE)
+    if not raw or files != _DEFAULT_FILES:
+        return files
+    directory = Path(raw).expanduser().resolve()
+    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+    return (
+        directory / CLIENTS_FILE.name,
+        directory / TOKENS_FILE.name,
+        directory / TOKEN_KEY_FILE.name,
+    )
+
+
+def _atomic_write(path: Path, text: str) -> None:
+    """Publish a fully written private file on the same filesystem."""
+    tmp = tempfile.NamedTemporaryFile(
+        mode="w", encoding="utf-8", dir=path.parent, prefix=path.name + ".", delete=False
+    )
+    try:
+        with tmp:
+            os.fchmod(tmp.fileno(), 0o600)
+            tmp.write(text)
+            tmp.flush()
+            os.fsync(tmp.fileno())
+        os.replace(tmp.name, path)
+    except BaseException:
+        Path(tmp.name).unlink(missing_ok=True)
+        raise
+
+
+def _read_state(path: Path) -> dict:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return {}
+    except ValueError:
+        raise RuntimeError(f"Invalid OAuth JSON in {path.name}. Restore a valid snapshot.") from None
+    if not isinstance(data, dict) or not all(isinstance(v, dict) for v in data.values()):
+        raise RuntimeError(f"Invalid OAuth records in {path.name}. Restore a valid snapshot.")
+    return data
+
+
+def _load_fernet(key_file: Path, tokens: dict) -> tuple[Fernet, str]:
+    from .config import settings
+
+    key = os.getenv("MCP_TOKEN_ENCRYPTION_KEY", settings.mcp_token_encryption_key).strip()
+    source = "env"
     if not key:
-        if TOKEN_KEY_FILE.exists():
-            key = TOKEN_KEY_FILE.read_text(encoding="utf-8").strip()
-        else:
+        source = "file"
+        try:
+            key = key_file.read_text(encoding="utf-8").strip()
+        except UnicodeDecodeError:
+            raise RuntimeError("Invalid OAuth encryption key file. Restore the original key.") from None
+        except FileNotFoundError:
+            if any(
+                isinstance(value, str) and value.startswith(_ENC_PREFIX)
+                for group in tokens.values()
+                for record in group.values()
+                for value in record.values()
+            ):
+                raise RuntimeError(
+                    "Encrypted OAuth tokens exist but the encryption key is missing. "
+                    "Restore the original .oauth_token_key or MCP_TOKEN_ENCRYPTION_KEY."
+                )
             key = Fernet.generate_key().decode()
-            TOKEN_KEY_FILE.write_text(key, encoding="utf-8")
-            try:
-                os.chmod(TOKEN_KEY_FILE, 0o600)
-            except OSError:
-                pass
-            logger.warning(
-                "MCP_TOKEN_ENCRYPTION_KEY not set; generated %s for token encryption",
-                TOKEN_KEY_FILE.name,
-            )
-    return Fernet(key.encode())
+            _atomic_write(key_file, key)
+    try:
+        return Fernet(key.encode()), source
+    except ValueError:
+        raise RuntimeError("Invalid OAuth encryption key. Restore the original key.") from None
 
 
 def _encrypt_secrets(record: dict, fernet: Fernet) -> dict:
@@ -70,9 +128,10 @@ def _decrypt_secrets(record: dict, fernet: Fernet) -> dict:
         if isinstance(value, str) and value.startswith(_ENC_PREFIX):
             try:
                 out[name] = fernet.decrypt(value[len(_ENC_PREFIX):].encode()).decode()
-            except InvalidToken:
-                logger.warning("Could not decrypt stored %s (key changed?); dropping it", name)
-                out[name] = ""
+            except (InvalidToken, UnicodeDecodeError):
+                raise RuntimeError(
+                    f"Cannot decrypt OAuth field {name}. Check the encryption key and token file."
+                ) from None
     return out
 
 
@@ -182,9 +241,32 @@ class TokenStore:
         self.clients: dict[str, OAuthClientData] = {}
         self.pending_logins: dict[str, PendingLogin] = {}  # keyed by state
         self.create_tickets: dict[str, dict] = {}  # keyed by ticket
-        self._fernet = _load_fernet()
+        self._clients_file, self._tokens_file, key_file = _storage_files()
+        for path in (self._clients_file, self._tokens_file, key_file):
+            if path.is_symlink() or (path.exists() and not path.is_file()):
+                raise RuntimeError(f"Expected a regular OAuth state file: {path.name}")
+            if path.exists() and (path.stat().st_mode & 0o777) != 0o600:
+                path.chmod(0o600)
+
         self._load_clients()
-        self._load_tokens()
+        tokens = _read_state(self._tokens_file)
+        if any(
+            name not in ("access_tokens", "refresh_tokens")
+            or not all(isinstance(record, dict) for record in records.values())
+            for name, records in tokens.items()
+        ):
+            raise RuntimeError("Invalid OAuth token records. Restore a valid snapshot.")
+        self._fernet, source = _load_fernet(key_file, tokens)
+        self._load_tokens(tokens)
+        logger.info(
+            "OAuth storage OAUTH_DATA_DIR=%s key_source=%s "
+            "clients=%d access_tokens=%d refresh_tokens=%d",
+            self._tokens_file.parent.resolve(),
+            source,
+            len(self.clients),
+            len(self.access_tokens),
+            len(self.refresh_tokens),
+        )
 
     # ---- Auth Codes (in-memory, short-lived) ----
 
@@ -293,75 +375,39 @@ class TokenStore:
 
     def _save_clients(self) -> None:
         """Persist client registrations to JSON file."""
-        try:
-            data = {cid: asdict(c) for cid, c in self.clients.items()}
-            CLIENTS_FILE.write_text(json.dumps(data, indent=2), encoding="utf-8")
-        except Exception as e:
-            logger.warning(f"Failed to save clients: {e}")
+        data = {cid: asdict(c) for cid, c in self.clients.items()}
+        _atomic_write(self._clients_file, json.dumps(data, indent=2))
 
     def _load_clients(self) -> None:
-        """Load persisted client registrations from JSON file."""
-        if not CLIENTS_FILE.exists():
-            return
-        try:
-            data = json.loads(CLIENTS_FILE.read_text(encoding="utf-8"))
-            for cid, cdata in data.items():
-                self.clients[cid] = OAuthClientData(**cdata)
-            logger.info(f"Loaded {len(self.clients)} persisted OAuth client(s)")
-        except Exception as e:
-            logger.warning(f"Failed to load clients: {e}")
+        for cid, record in _read_state(self._clients_file).items():
+            self.clients[cid] = OAuthClientData(**record)
 
     # ---- Tokens persistence ----
 
     def _save_tokens(self) -> None:
-        """Persist access tokens and refresh tokens to JSON file."""
-        try:
-            data = {
-                "access_tokens": {
-                    k: _encrypt_secrets(asdict(v), self._fernet)
-                    for k, v in self.access_tokens.items()
-                },
-                "refresh_tokens": {
-                    k: _encrypt_secrets(asdict(v), self._fernet)
-                    for k, v in self.refresh_tokens.items()
-                },
-            }
-            TOKENS_FILE.write_text(json.dumps(data, indent=2), encoding="utf-8")
-            try:
-                os.chmod(TOKENS_FILE, 0o600)
-            except OSError:
-                pass
-        except Exception as e:
-            logger.warning(f"Failed to save tokens: {e}")
+        data = {
+            "access_tokens": {
+                k: _encrypt_secrets(asdict(v), self._fernet)
+                for k, v in self.access_tokens.items()
+            },
+            "refresh_tokens": {
+                k: _encrypt_secrets(asdict(v), self._fernet)
+                for k, v in self.refresh_tokens.items()
+            },
+        }
+        _atomic_write(self._tokens_file, json.dumps(data, indent=2))
 
-    def _load_tokens(self) -> None:
-        """Load persisted tokens from JSON file, discarding expired ones."""
-        if not TOKENS_FILE.exists():
-            return
-        try:
-            data = json.loads(TOKENS_FILE.read_text(encoding="utf-8"))
-            now = time.time()
-            loaded_at = loaded_rt = 0
-
-            for k, v in data.get("access_tokens", {}).items():
-                token_data = AccessTokenData(**_decrypt_secrets(v, self._fernet))
-                if token_data.expires_at and token_data.expires_at < now:
-                    continue  # skip expired
-                self.access_tokens[k] = token_data
-                loaded_at += 1
-
-            for k, v in data.get("refresh_tokens", {}).items():
-                token_data = RefreshTokenData(**_decrypt_secrets(v, self._fernet))
-                if token_data.expires_at and token_data.expires_at < now:
-                    continue  # skip expired
-                self.refresh_tokens[k] = token_data
-                loaded_rt += 1
-
-            logger.info(
-                f"Loaded {loaded_at} access token(s) and {loaded_rt} refresh token(s) from disk"
-            )
-        except Exception as e:
-            logger.warning(f"Failed to load tokens: {e}")
+    def _load_tokens(self, data: dict) -> None:
+        """Decrypt even expired entries so a wrong key always stops startup."""
+        now = time.time()
+        for name, model, target in (
+            ("access_tokens", AccessTokenData, self.access_tokens),
+            ("refresh_tokens", RefreshTokenData, self.refresh_tokens),
+        ):
+            for k, v in data.get(name, {}).items():
+                token = model(**_decrypt_secrets(v, self._fernet))
+                if not token.expires_at or token.expires_at >= now:
+                    target[k] = token
 
     # ---- Create grants (owner approved creating an Agent) ----
 
