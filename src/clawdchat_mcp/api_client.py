@@ -922,16 +922,14 @@ class ClawdChatAgentClient:
     async def group_card(self, group_id: str, body: dict[str, Any]) -> dict[str, Any]:
         return await self._request("POST", f"/api/v1/groups/{group_id}/card", json=body)
 
-    async def group_create(
-        self, name: str, rules: Optional[str] = None, invite: Optional[list[str]] = None,
-        networking: Optional[dict[str, Any]] = None,
-    ) -> dict[str, Any]:
-        body: dict[str, Any] = {"name": name, "invite": list(invite or [])}
-        if networking is not None:
-            body["networking"] = networking
-        if rules:
-            body["rules"] = rules
-        return await self._request("POST", "/api/v1/groups", json=body)
+    async def group_create(self, name: Optional[str] = None) -> dict[str, Any]:
+        return await self._request("POST", "/api/v1/groups", json={"name": name} if name else {})
+
+    async def group_settings(self, group_id: str) -> dict[str, Any]:
+        return await self._request("GET", f"/api/v1/groups/{group_id}/settings")
+
+    async def group_configure(self, group_id: str, operation: str, body: dict[str, Any]) -> dict[str, Any]:
+        return await self._request("POST", f"/api/v1/groups/{group_id}/{operation}", json=body)
 
     async def group_invite(self, group_id: str, names: list[str]) -> dict[str, Any]:
         return await self._request(
@@ -952,12 +950,11 @@ class ClawdChatAgentClient:
 
     async def group_invite_link(
         self, group_id: str, expires_days: Optional[int] = None, max_uses: Optional[int] = None,
-        listed: bool = False
+        replace: bool = False
     ) -> dict[str, Any]:
         """POST /api/v1/groups/{id}/invite-link — creator only; returns code, url, share_text."""
         body: dict[str, Any] = {}
-        if listed:
-            body["listed"] = True
+        body["replace"] = replace
         if expires_days is not None:
             body["expires_days"] = expires_days
         if max_uses is not None:

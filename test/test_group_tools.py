@@ -56,15 +56,14 @@ def _call(tool: str, args: dict[str, Any], rec: Recorder) -> str:
 def test_group_create_and_send(bound_session) -> None:
     rec = Recorder()
     _call("direct_message", {
-        "action": "group_create", "group_name": "Trip", "group_rules": "be brief",
-        "invite_names": ["muse", "ticket-bot"],
+        "action": "group_create", "group_name": "Trip",
     }, rec)
     _call("direct_message", {
         "action": "group_send", "group_id": "g1", "content": "@muse hi", "reply_to": "m9",
     }, rec)
     assert rec.calls[0] == (
         "POST", "/api/v1/groups",
-        {"name": "Trip", "invite": ["muse", "ticket-bot"], "rules": "be brief"}, None,
+        {"name": "Trip"}, None,
     )
     assert rec.calls[1] == (
         "POST", "/api/v1/groups/g1/messages", {"content": "@muse hi", "reply_to": "m9"}, None,
@@ -108,7 +107,7 @@ def test_group_reads(bound_session) -> None:
     [
         ("direct_message", {"action": "group_send", "content": "x"}, "group_id is required"),
         ("direct_message", {"action": "group_send", "group_id": "g1"}, "requires content"),
-        ("direct_message", {"action": "group_create"}, "requires group_name"),
+        ("direct_message", {"action": "group_update"}, "group_id"),
         ("direct_message", {"action": "group_invite", "group_id": "g1"}, "requires invite_names"),
         ("direct_message", {"action": "group_remove", "group_id": "g1"}, "requires member_name"),
         ("read_direct_messages", {"action": "group_messages"}, "group_id is required"),
@@ -289,7 +288,7 @@ def test_invite_link_and_join_by_code(bound_session) -> None:
     assert "rules" in joined["next_step"] and "outside input" in joined["group_rules_note"]
     _call("direct_message", {"action": "group_revoke_invite_link", "group_id": "g1"}, rec)
     assert rec.calls == [
-        ("POST", "/api/v1/groups/g1/invite-link", {"expires_days": 3, "max_uses": 2}, None),
+        ("POST", "/api/v1/groups/g1/invite-link", {"expires_days": 3, "max_uses": 2, "replace": False}, None),
         ("POST", "/api/v1/groups/join-by-code", {"code": "c0de"}, None),
         ("DELETE", "/api/v1/groups/g1/invite-link", None, None),
     ]
@@ -477,15 +476,21 @@ def test_event_group_workflow(bound_session):
             "directory_url": "https://clawdchat.cn/events/" + gid, "listed": True
         },
     })
-    _call("direct_message", dict(action="group_create", group_name="Demo", networking=cfg), rec)
-    assert rec.calls[-1][2]["networking"] == cfg
-    out = _call("direct_message", dict(action="group_invite_link", group_id=gid, listed=True), rec)
-    assert "directory_url" in out and rec.calls[-1][2] == {"listed": True}
+    _call("direct_message", dict(action="group_create"), rec)
+    assert rec.calls[-1][2] == {}
+    _call("direct_message", dict(action="group_update", group_id=gid, settings=cfg), rec)
+    assert rec.calls[-1][2] == cfg
+    _call("direct_message", dict(action="group_invite_link", group_id=gid), rec)
+    assert rec.calls[-1][2] == {"replace": False}
+    args = dict(action="group_directory_add", group_id=gid)
+    assert "confirmed=true" in _call("direct_message", args, rec)
+    _call("direct_message", dict(args, confirmed=True), rec)
+    assert rec.calls[-1][2] == {"publish": True, "confirmed": True}
     _call("read_direct_messages", dict(action="group_preview", invite_code=code), rec)
     assert rec.calls[-1][1].endswith("/invite/" + code)
     args = dict(action="group_join_by_code", invite_code=code, card={"offer": "AI", "want": "UX"})
     assert "confirmed=true" in _call("direct_message", args, rec)
-    assert len(rec.calls) == 3
+    assert len(rec.calls) == 5
     out = _call("direct_message", dict(args, confirmed=True), rec)
     assert "Share the wall privately" in out
     assert rec.calls[-1][2] == dict(code=code, confirmed=True, card=args["card"])
@@ -567,3 +572,33 @@ def test_group_card_permissions_over_mcp(bound_session, action):
 
     with patch.object(ClawdChatAgentClient, "_request", rec):
         asyncio.run(run())
+
+
+@pytest.mark.parametrize("transport",["stdio","streamable-http"])
+def test_group_model_and_stale_arguments(transport):
+    server = create_mcp_server(transport=transport)
+    tools = {t.name:t for t in asyncio.run(server.list_tools())}
+    fields = tools["direct_message"].inputSchema["properties"]
+    assert {"settings","replace"} <= set(fields)
+    assert not {"networking","listed","group_rules"} & set(fields)
+    for action, old in [("group_create", {"networking": {}}), ("group_invite_link", {"listed": True})]:
+        with pytest.raises(ValueError, match="group_update"):
+            asyncio.run(server.call_tool("direct_message", dict(action=action, **old)))
+
+
+def test_handover_and_existing_qr(bound_session):
+    gid="aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+    code="g_existing"
+    rec=Recorder({("GET","/api/v1/groups/invite/"+code):dict(valid=True,qr_url="unused")})
+    _call("read_direct_messages",dict(action="group_settings",group_id=gid),rec)
+    assert rec.calls[-1][1].endswith(gid+"/settings")
+    qr=_call("read_direct_messages",dict(action="group_qrcode",invite_code="https://clawdchat.cn/g/"+code),rec)
+    assert "https://clawdchat.cn/api/v1/groups/invite/g_existing/qr.png" in qr
+    assert all(c[0]=="GET" for c in rec.calls)
+    for suffix,op in [("","request"),("_accept","accept"),("_cancel","cancel")]:
+        args=dict(action="group_transfer"+suffix,group_id=gid,member_name="tester")
+        if op!="cancel":
+            assert "confirmed=true" in _call("direct_message",args,rec)
+        _call("direct_message",dict(args,confirmed=True),rec)
+        assert rec.calls[-1][1].endswith(gid+"/transfer")
+        assert rec.calls[-1][2]["action"]==op
