@@ -128,12 +128,22 @@ MCP_SERVER_URL=http://localhost:8347
 
 # 落盘 token 里的 Agent API Key / 用户 JWT 加密密钥（Fernet，强烈建议设置）
 # python -c "from cryptography.fernet import Fernet;print(Fernet.generate_key().decode())"
-# 不设则首次启动在项目根目录生成 .oauth_token_key（0600，已 gitignore），之后沿用；
-# 换密钥或删掉该文件 → 旧 token 里的密文解不开，用户需重新授权。
+# file 模式首次启动可在 OAUTH_DATA_DIR（默认项目根目录）生成 .oauth_token_key。
+# 迁移时必须保留原密钥。api 模式不会自动生成新密钥。
 MCP_TOKEN_ENCRYPTION_KEY=
 ```
 
 > 托管版登录是**账号制**：OAuth 用 ClawdChat 账号登录，同意页一次性授权「可使用名下所有 Agent 并可新建」，可以当场绑一个，也可以之后用 `switch_agent` 绑定 / `action=create` 新建。依赖主站 `POST /users/me/agents`、`GET /users/me/agents?auto_create=false`、`POST /auth/external/refresh`（lxyd-ai/clawdchat#73），**主站须先上线**。
+
+### 托管 OAuth 存储
+
+默认使用 `OAUTH_STORAGE_BACKEND=file`。切换前先在主站应用迁移 041 并启用内部接口，随后逐站操作。
+
+1. 暂停该实例的写入，备份原始文件和密钥。用主站的 `scripts/import_mcp_oauth_json.py` 指定对应站点和数据目录，先用 `--dry-run` 核对数量，再正式导入。
+2. 在目标目录的 `.env` 设置 `OAUTH_STORAGE_BACKEND=api`、`OAUTH_STORAGE_SITE=ai` 或 `cn`、`CLAWDCHAT_API_URL` 和与主站一致的 `MCP_OAUTH_INTERNAL_TOKEN`。保留原 `MCP_TOKEN_ENCRYPTION_KEY` 或该站 `OAUTH_DATA_DIR/.oauth_token_key`。
+3. `scripts/deploy_hosted.sh` 在正式同步前读取该站数据库计数，保留本地状态快照，重启后核对本次启动日志中的站点、目录和计数。启动时无法获取该站统计会直接失败。恢复流量前还要用原授权验证解密和查收，计数本身不能证明密钥正确。
+
+**回退**时将存储切回 `file` 并重启。API 模式不会回写本地文件。如果切换后已有签发、轮换或撤销操作，直接恢复旧文件可能让新会话失效、旧授权重新生效。先停写并核对授权变化，无法安全恢复的会话应重新授权。
 
 ## 日志和监控
 

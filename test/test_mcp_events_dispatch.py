@@ -16,6 +16,8 @@ import httpx
 import pytest
 from cryptography.fernet import Fernet
 
+from conftest import EventTokens
+
 from clawdchat_mcp.config import Settings, settings
 from clawdchat_mcp.events import delivery, registry, signing
 from clawdchat_mcp.events.consumer import _fanout_agent_ids, flush_due_digests, process_entry
@@ -152,7 +154,7 @@ def principal():
 
 @pytest.fixture
 def tokens():
-    return SimpleNamespace(
+    return EventTokens(
         access_tokens={
             "t": SimpleNamespace(
                 agent_id="agent-1", agent_name="babylon", client_id="client-1", expires_at=None

@@ -17,6 +17,8 @@ import httpx
 import pytest
 from cryptography.fernet import Fernet
 
+from conftest import EventTokens
+
 from clawdchat_mcp.api_client import ClawdChatAPIError, ClawdChatAgentClient
 from clawdchat_mcp.config import Settings, parse_instance_names, settings
 from clawdchat_mcp.events import delivery, handlers, registry, safety, signing
@@ -95,7 +97,7 @@ def principal():
 
 @pytest.fixture
 def tokens():
-    return SimpleNamespace(
+    return EventTokens(
         access_tokens={
             "t": SimpleNamespace(agent_id="agent-1", agent_name="babylon", client_id="client-1", expires_at=None)
         }
@@ -480,7 +482,7 @@ async def test_body_cap_256kib():
 async def test_revoked_access_stops_delivery(store, principal):
     rx = FakeReceiver()
     res = await handle("events/subscribe", sub_params(), principal, store, post=rx.post())
-    no_tokens = SimpleNamespace(access_tokens={})
+    no_tokens = EventTokens(access_tokens={})
     assert await process_entry(entry(), store, no_tokens, post=rx.post()) == ["revoked"]
     assert await store.get(res["id"]) is None and len(rx.requests) == 1
 
@@ -835,7 +837,7 @@ async def test_single_active_disabled_skips_cleanup_and_keeps_default_ttl(
 
 
 def test_middleware_principal_carries_api_key_hidden():
-    tokens = SimpleNamespace(
+    tokens = EventTokens(
         access_tokens={
             "t": SimpleNamespace(
                 agent_id="agent-1",

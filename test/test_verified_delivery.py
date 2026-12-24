@@ -14,6 +14,8 @@ import fakeredis
 import pytest
 from cryptography.fernet import Fernet
 
+from conftest import EventTokens
+
 from clawdchat_mcp.api_client import ClawdChatAgentClient, ClawdChatAPIError
 from clawdchat_mcp.config import Settings, settings
 from clawdchat_mcp.events import delivery, registry, signing, verified
@@ -42,7 +44,7 @@ class Site:
         self.store = store
         self.uid = str(uuid4())
         self.agent = Principal(self.uid, "agent", "oauth", "agent-key")
-        self.tokens = SimpleNamespace(
+        self.tokens = EventTokens(
             access_tokens={"t": SimpleNamespace(**vars(self.agent), expires_at=None)}
         )
         self.key = verified.fence(self.uid)

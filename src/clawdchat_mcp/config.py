@@ -1,6 +1,8 @@
 """Configuration for ClawdChat MCP Server."""
 
-from pydantic import Field
+from typing import Literal, Self
+
+from pydantic import Field, SecretStr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -24,6 +26,7 @@ class Settings(BaseSettings):
         env_file=".env",
         env_file_encoding="utf-8",
         extra="ignore",
+        hide_input_in_errors=True,
     )
 
     # ClawdChat API (authentication delegated to ClawdChat as Identity Provider)
@@ -37,11 +40,24 @@ class Settings(BaseSettings):
     mcp_server_port: int = 8347
     mcp_server_url: str = "http://localhost:8347"
 
+    oauth_storage_backend: Literal["file", "api"] = "file"
+    oauth_storage_site: Literal["ai", "cn", ""] = ""
+    mcp_oauth_internal_token: SecretStr = SecretStr("")
+
+    @model_validator(mode="after")
+    def validate_oauth_storage(self) -> Self:
+        if self.oauth_storage_backend == "api":
+            if not self.oauth_storage_site:
+                raise ValueError("OAUTH_STORAGE_SITE must be ai or cn for API storage")
+            if not self.mcp_oauth_internal_token.get_secret_value().strip():
+                raise ValueError("MCP_OAUTH_INTERNAL_TOKEN is required for API storage")
+        return self
+
     # Empty keeps OAuth state in the project root.
     oauth_data_dir: str = ""
 
     # Fernet key (urlsafe base64, 32 bytes) for agent API keys / user JWTs at rest in
-    # the OAuth tokens file. Empty → a key file is generated next to the tokens file.
+    # OAuth storage. Only file mode can generate a new local key.
     mcp_token_encryption_key: str = ""
 
     # OpenAI Apps / Plugins directory domain-verification challenge token.

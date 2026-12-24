@@ -57,14 +57,11 @@ class Principal:
     agent_api_key: str = field(default="", repr=False)
 
 
-def principal_active(token_store: Any, agent_id: str, client_id: str) -> bool:
-    """Access recheck: a live access token still binds this client to this agent."""
-    now = time.time()
-    for data in list(getattr(token_store, "access_tokens", {}).values()):
-        if data.agent_id == agent_id and data.client_id == client_id:
-            if not data.expires_at or data.expires_at > now:
-                return True
-    return False
+async def principal_active(token_store: Any, agent_id: str, client_id: str) -> bool:
+    """Check the live store even for legacy subscriptions that only need a binding."""
+    return bool(await token_store.run(
+        token_store.find_binding, agent_id, client_id, require_key=False
+    ))
 
 
 def grant_ttl_ms(params: dict) -> int:
