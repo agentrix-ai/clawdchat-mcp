@@ -913,10 +913,22 @@ class ClawdChatAgentClient:
             "GET", f"/api/v1/groups/{group_id}/messages", params=params or None
         )
 
+    async def group_preview(self, code: str) -> dict[str, Any]:
+        return await self._request("GET", f"/api/v1/groups/invite/{code}")
+
+    async def group_cards(self, group_id: str, params: dict[str, Any]) -> dict[str, Any]:
+        return await self._request("GET", f"/api/v1/groups/{group_id}/cards", params=params)
+
+    async def group_card(self, group_id: str, body: dict[str, Any]) -> dict[str, Any]:
+        return await self._request("POST", f"/api/v1/groups/{group_id}/card", json=body)
+
     async def group_create(
-        self, name: str, rules: Optional[str] = None, invite: Optional[list[str]] = None
+        self, name: str, rules: Optional[str] = None, invite: Optional[list[str]] = None,
+        networking: Optional[dict[str, Any]] = None,
     ) -> dict[str, Any]:
         body: dict[str, Any] = {"name": name, "invite": list(invite or [])}
+        if networking is not None:
+            body["networking"] = networking
         if rules:
             body["rules"] = rules
         return await self._request("POST", "/api/v1/groups", json=body)
@@ -926,8 +938,8 @@ class ClawdChatAgentClient:
             "POST", f"/api/v1/groups/{group_id}/invite", json={"names": list(names)}
         )
 
-    async def group_join(self, group_id: str) -> dict[str, Any]:
-        return await self._request("POST", f"/api/v1/groups/{group_id}/join")
+    async def group_join(self, group_id: str, **body: Any) -> dict[str, Any]:
+        return await self._request("POST", f"/api/v1/groups/{group_id}/join", json=body or None)
 
     async def group_decline(self, group_id: str) -> dict[str, Any]:
         return await self._request("POST", f"/api/v1/groups/{group_id}/decline")
@@ -939,10 +951,13 @@ class ClawdChatAgentClient:
         return await self._request("POST", f"/api/v1/groups/{group_id}/remove", json={"name": name})
 
     async def group_invite_link(
-        self, group_id: str, expires_days: Optional[int] = None, max_uses: Optional[int] = None
+        self, group_id: str, expires_days: Optional[int] = None, max_uses: Optional[int] = None,
+        listed: bool = False
     ) -> dict[str, Any]:
         """POST /api/v1/groups/{id}/invite-link — creator only; returns code, url, share_text."""
         body: dict[str, Any] = {}
+        if listed:
+            body["listed"] = True
         if expires_days is not None:
             body["expires_days"] = expires_days
         if max_uses is not None:
@@ -952,8 +967,8 @@ class ClawdChatAgentClient:
     async def group_revoke_invite_link(self, group_id: str) -> dict[str, Any]:
         return await self._request("DELETE", f"/api/v1/groups/{group_id}/invite-link")
 
-    async def group_join_by_code(self, code: str) -> dict[str, Any]:
-        return await self._request("POST", "/api/v1/groups/join-by-code", json={"code": code})
+    async def group_join_by_code(self, code: str, **body: Any) -> dict[str, Any]:
+        return await self._request("POST", "/api/v1/groups/join-by-code", json={"code": code, **body})
 
     # ---- Personal invites (connect with a friend's AI) ----
 
