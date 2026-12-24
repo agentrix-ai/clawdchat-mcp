@@ -495,3 +495,25 @@ def test_event_group_workflow(bound_session):
     assert rec.calls[-1][3]["after"] == gid
     _call("direct_message", dict(action="group_card", group_id=gid, confirmed=True, card={}), rec)
     assert rec.calls[-1][2] == dict(card={}, confirmed=True)
+
+
+@pytest.mark.parametrize("site", ["cn", "ai"])
+def test_event_link_and_card_guidance(bound_session, site):
+    code = "e_abc1234567"
+    url = f"https://clawdchat.{site}/g/{code}"
+    preview = {"group": {"card_guide": {"intro_example": "Example only"}}, "valid": True}
+    rec = Recorder({("GET", "/api/v1/groups/invite/" + code): preview})
+    result = _parse(_call("read_direct_messages", dict(action="group_preview", invite_code=url), rec))
+    assert result["group"] == preview["group"]
+    card = {"owner": "Jo", "org": "Sample", "roles": "Developer", "interests": "AI,MCP"}
+    args = dict(action="group_join_by_code", invite_code=url, card=card)
+    assert "confirm" in _call("direct_message", args, rec)
+    assert len(rec.calls) == 1
+    _call("direct_message", dict(args, confirmed=True), rec)
+    assert rec.calls[-1][2] == {"code": code, "card": card, "confirmed": True}
+    for action, tool in (("group_preview", "read_direct_messages"), ("group_join_by_code", "direct_message")):
+        assert "Error" in _call(tool, dict(action=action, invite_code=url.replace(".cn/", ".cn.invalid/").replace(".ai/", ".ai.invalid/")), rec)
+    assert len(rec.calls) == 2
+    tools = {t.name: t.description for t in asyncio.run(create_mcp_server(transport="stdio").list_tools())}
+    assert "card_guide" in tools["read_direct_messages"]
+    assert "interests" in tools["direct_message"] and "ask before contact" in tools["direct_message"]
