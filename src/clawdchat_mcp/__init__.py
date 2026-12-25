@@ -4,7 +4,7 @@ import argparse
 import logging
 import sys
 
-__version__ = "4.8.2"
+__version__ = "4.8.3"
 
 
 def main() -> None:
