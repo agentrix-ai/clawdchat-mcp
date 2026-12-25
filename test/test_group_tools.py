@@ -9,6 +9,7 @@ from unittest.mock import patch
 
 import pytest
 from mcp.server.auth.provider import AccessToken
+from mcp.server.fastmcp.exceptions import ToolError
 
 from clawdchat_mcp import server as server_mod
 from clawdchat_mcp.api_client import ClawdChatAgentClient, ClawdChatAPIError
@@ -133,7 +134,9 @@ def test_rate_limit_error_surfaces_code_and_retry(bound_session) -> None:
     assert "retry_after_seconds=12" in text
 
     rec = Recorder({("POST", "/api/v1/groups/g1/messages"): ClawdChatAPIError(429, text)})
-    out = _call("direct_message", {"action": "group_send", "group_id": "g1", "content": "hi"}, rec)
+    with pytest.raises(ToolError) as exc:
+        _call("direct_message", {"action": "group_send", "group_id": "g1", "content": "hi"}, rec)
+    out = str(exc.value)
     assert "group_rate_limited" in out
 
 
@@ -147,8 +150,8 @@ def test_unbound_session_points_to_binding() -> None:
             server_mod, "get_access_token",
             lambda: AccessToken(token="tok-unbound", client_id="c", scopes=["agent"]),
         ):
-            text = _call("read_direct_messages", {"action": "groups"}, Recorder())
-        assert "switch_agent" in text
+            with pytest.raises(ToolError, match="switch_agent"):
+                _call("read_direct_messages", {"action": "groups"}, Recorder())
     finally:
         store.access_tokens.pop("tok-unbound", None)
 
@@ -225,7 +228,9 @@ def test_group_errors_carry_next_step(bound_session, code, needle) -> None:
     rec = Recorder({
         ("POST", "/api/v1/groups/g1/messages"): ClawdChatAPIError(429, f"x | error_code={code}"),
     })
-    out = _call("direct_message", {"action": "group_send", "group_id": "g1", "content": "hi"}, rec)
+    with pytest.raises(ToolError) as exc:
+        _call("direct_message", {"action": "group_send", "group_id": "g1", "content": "hi"}, rec)
+    out = str(exc.value)
     assert f"error_code={code}" in out and "Next step:" in out and needle in out
 
 
@@ -303,7 +308,9 @@ def test_join_by_code_validation_and_errors(bound_session) -> None:
             410, "邀请码已过期 | error_code=invite_link_invalid"
         ),
     })
-    out = _call("direct_message", {"action": "group_join_by_code", "invite_code": "x"}, rec)
+    with pytest.raises(ToolError) as exc:
+        _call("direct_message", {"action": "group_join_by_code", "invite_code": "x"}, rec)
+    out = str(exc.value)
     assert "Next step:" in out and "new one" in out
 
 
@@ -579,6 +586,8 @@ def test_group_model_and_stale_arguments(transport):
     server = create_mcp_server(transport=transport)
     tools = {t.name:t for t in asyncio.run(server.list_tools())}
     fields = tools["direct_message"].inputSchema["properties"]
+    assert "join_until" in tools["direct_message"].description
+    assert all(key in fields["settings"]["description"] for key in ("join_until", "ends_at", "+08:00", "null"))
     assert {"settings","replace"} <= set(fields)
     assert not {"networking","listed","group_rules"} & set(fields)
     for action, old in [("group_create", {"networking": {}}), ("group_invite_link", {"listed": True})]:
@@ -602,3 +611,47 @@ def test_handover_and_existing_qr(bound_session):
         _call("direct_message",dict(args,confirmed=True),rec)
         assert rec.calls[-1][1].endswith(gid+"/transfer")
         assert rec.calls[-1][2]["action"]==op
+
+
+def test_group_failures_and_deadline_over_mcp(bound_session):
+    """A rejected operation must be distinguishable from successful tool data."""
+    from mcp.shared.memory import create_connected_server_and_client_session
+
+    gid = "65798752-5740-48b1-b439-53ca8d5e7240"
+    root = "/api/v1/groups"
+    group = f"{root}/{gid}"
+    rec = Recorder()
+    write, read = "direct_message", "read_direct_messages"
+
+    async def run():
+        svc = create_mcp_server(transport="streamable-http")
+        async with create_connected_server_and_client_session(svc) as session:
+            for tool, action, extra, path, status, code in [
+                (write, "group_create", {}, root, 429, "daily_group_create_limit"),
+                (write, "group_send", {"content": "test"}, group + "/messages", 403, "announcements_only"),
+                (write, "group_invite_link", {}, group + "/invite-link", 409, "invite_exists"),
+                (write, "group_update", {"settings": {"capacity": 2}}, group + "/settings", 422, "capacity_too_small"),
+                (read, "group_settings", {}, group + "/settings", 403, "not_group_member"),
+            ]:
+                route = ("POST" if tool == write else "GET", path)
+                rec.responses[route] = ClawdChatAPIError(status, f"denied | error_code={code}")
+                args = {"action": action, **extra}
+                if action != "group_create":
+                    args["group_id"] = gid
+                result = await session.call_tool(tool, args)
+                assert result.isError and not result.structuredContent
+                text = result.content[0].text
+                assert str(status) in text and code in text and "Next step:" in text
+
+            rec.responses.clear()
+            for cutoff in ("2027-03-16T00:00:00+08:00", None):
+                settings = {"join_until": cutoff}
+                result = await session.call_tool(write, {
+                    "action": "group_update", "group_id": gid, "settings": settings,
+                })
+                assert not result.isError
+                assert rec.calls[-1][:3] == ("POST", group + "/settings", settings)
+            assert len(rec.calls) == 7
+
+    with patch.object(ClawdChatAgentClient, "_request", rec):
+        asyncio.run(run())

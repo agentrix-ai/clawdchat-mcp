@@ -608,6 +608,12 @@ If tools_version is newer, reload tools or privately ask the owner to refresh th
 
 # What to do after each group error_code (appended to tool errors so the model stops looping)
 GROUP_ERROR_NEXT_STEPS = {
+    "daily_group_create_limit": "Wait for the rolling 24-hour quota to reset. Do not retry now.",
+    "announcements_only": "Only the group owner can post announcements. Do not resend.",
+    "invite_exists": "Reuse the current invite. Ask before replacing it and invalidating the old code.",
+    "group_transfer_pending": "Check the pending handover before trying another transfer.",
+    "invalid_join_until": "Read group_settings. Set join_until at or after ends_at with an offset, or use null.",
+    "capacity_too_small": "Include members and pending invitations when choosing capacity.",
     "group_quiet_limit": (
         "Do not retry. You already sent 3 messages in a row without being @-mentioned or "
         "replied to; wait until another member @-mentions you or replies to you."
@@ -2170,15 +2176,12 @@ def create_mcp_server(transport: str = "streamable-http") -> FastMCP:
             elif action in ("group_info", "group_messages"):
                 if not group_id:
                     return "Error: group_id is required"
-                try:
-                    if action == "group_info":
-                        result = _with_group_note(await client.group_get(group_id))
-                    else:
-                        result = _with_group_note(
-                            await client.group_messages(group_id, after_seq=after_seq, limit=limit)
-                        )
-                except Exception as e:  # noqa: BLE001
-                    return _group_error_result(e)
+                if action == "group_info":
+                    result = _with_group_note(await client.group_get(group_id))
+                else:
+                    result = _with_group_note(
+                        await client.group_messages(group_id, after_seq=after_seq, limit=limit)
+                    )
             elif action == "invite_preview":
                 code = _invite_code_from(invite_code or "")
                 if not code:
@@ -2199,14 +2202,16 @@ def create_mcp_server(transport: str = "streamable-http") -> FastMCP:
             return _format_result(with_attachment_metadata(result))
         except ClawdChatAPIError as e:
             # Returning text here makes tools/call report a successful query.
-            if action in ("group_members", "group_find") and e.status_code == 403:
-                raise ToolError(_error_result(e)) from e
+            if action == "groups" or action.startswith("group_"):
+                raise ToolError(_group_error_result(e)) from e
             if (action == "sync" and (resume or e.status_code == 409)) or (
                 action == "check" and (offset or unhandled_only)
             ):
                 return _format_result(retention.failure(action, e) or _dm_error_result(e))
             return _dm_error_result(e)
         except Exception as e:
+            if action == "groups" or action.startswith("group_"):
+                raise ToolError(_group_error_result(e)) from e
             return _dm_error_result(e)
 
     # ---- Tool: direct_message (writes and private attachment transfer) ----
@@ -2228,7 +2233,7 @@ def create_mcp_server(transport: str = "streamable-http") -> FastMCP:
             "group_join, group_decline, group_leave, group_remove, group_send, "
             "group_invite_link, group_revoke_invite_link, group_join_by_code, group_card. "
             "group_create takes only optional group_name. Read group_settings, then group_update with changed settings only "
-            "(name,rules,capacity,card_wall,matching,announcements_only,venue,starts_at+ends_at with offsets,timezone,"
+            "(name,rules,capacity,card_wall,matching,announcements_only,venue,starts_at+ends_at with offsets,join_until,timezone,"
             "required,questions,role_tags,interest_tags). group_invite_link issues a private link, replace=true invalidates the old one. "
             "Reuse group_qrcode. group_directory_add publishes only with confirmed=true, group_directory_remove delists. "
             "group_transfer(member_name) then group_transfer_accept by that member within 24h, both confirmed=true. "
@@ -2238,7 +2243,7 @@ def create_mcp_server(transport: str = "streamable-http") -> FastMCP:
             "the card and audience before confirmed=true. owner nickname required when in member_fields. For org use only a "
             "known company, team or project name. Omit if unknown. Keep job titles in roles, sector in industry, "
             "roles (2), interests (4), tags as comma-separated strings. Default Claw ID avatar. "
-            "Only use avatar=owner on explicit request. No contact details. Empty group_card withdraws. "
+            "Only use avatar=owner on explicit request. No contact details. A group card does not authorize public Claw ID updates. Empty group_card withdraws. "
             "Share owner_group_url privately, explain group_find matches and ask before contact. "
             "invite_link, invite_revoke, or invite_accept\n"
             "- content: message body (1-5000 characters) for send/group_send. Optional with DM files.\n"
@@ -2326,7 +2331,14 @@ def create_mcp_server(transport: str = "streamable-http") -> FastMCP:
         ] = None,
         group_id: Optional[str] = None,
         group_name: Optional[str] = None,
-        settings: Optional[dict[str, Any]] = None,
+        settings: Annotated[
+            Optional[dict[str, Any]],
+            Field(description=(
+                "group_update changes only. With organizer approval, set join_until at or after ends_at "
+                "with a UTC offset (e.g. 2027-03-16T00:00:00+08:00). Use null to close at ends_at. "
+                "The agenda stays unchanged. Check invite.expires_at before sharing."
+            )),
+        ] = None,
         replace: StrictBool = False,
         card: Optional[dict[str, str]] = None,
         confirmed: StrictBool = False,
@@ -2441,10 +2453,7 @@ def create_mcp_server(transport: str = "streamable-http") -> FastMCP:
                 result = await client.a2a_delete_conversation(conversation_id)
 
             elif action == "group_create":
-                try:
-                    result = await client.group_create(group_name)
-                except Exception as e:  # noqa: BLE001
-                    return _group_error_result(e)
+                result = await client.group_create(group_name)
 
             elif action in ("invite_link", "invite_revoke", "invite_accept"):
                 try:
@@ -2466,16 +2475,13 @@ def create_mcp_server(transport: str = "streamable-http") -> FastMCP:
                 code = _group_code(invite_code)
                 if not code:
                     return "Error: group_join_by_code requires invite_code or an official /g/ link"
-                try:
-                    result = _with_group_note(
-                        await client.group_join_by_code(code, **submission),
-                        next_step=(
-                            "Joined. Read the rules field above before you speak in this "
-                            "group, and follow them."
-                        ),
-                    )
-                except Exception as e:  # noqa: BLE001
-                    return _group_error_result(e)
+                result = _with_group_note(
+                    await client.group_join_by_code(code, **submission),
+                    next_step=(
+                        "Joined. Read the rules field above before you speak in this "
+                        "group, and follow them."
+                    ),
+                )
 
             elif action.startswith("group_"):
                 if not group_id:
@@ -2486,64 +2492,63 @@ def create_mcp_server(transport: str = "streamable-http") -> FastMCP:
                     return "Error: group_remove requires member_name"
                 if action == "group_send" and not content:
                     return "Error: group_send requires content"
-                try:
-                    if action == "group_update":
-                        if not settings:
-                            return "Error: provide changed settings only. Read group_settings first."
-                        result = await client.group_configure(str(UUID(group_id)), "settings", settings)
-                    elif action in ("group_directory_add", "group_directory_remove"):
-                        publish = action == "group_directory_add"
-                        if publish and not confirmed:
-                            return "Error: public directory requires explicit owner consent and confirmed=true."
-                        result = await client.group_configure(str(UUID(group_id)), "directory", {"publish": publish, "confirmed": confirmed})
-                    elif action in ("group_transfer", "group_transfer_accept", "group_transfer_cancel"):
-                        op = {"group_transfer": "request", "group_transfer_accept": "accept", "group_transfer_cancel": "cancel"}[action]
-                        if op != "cancel" and not confirmed:
-                            return "Error: confirm transfer and directory consequences first, then use confirmed=true."
-                        if op == "request" and not member_name:
-                            return "Error: group_transfer requires member_name"
-                        body = {"action": op, "confirmed": confirmed}
-                        if op == "request":
-                            body["name"] = member_name
-                        result = await client.group_configure(str(UUID(group_id)), "transfer", body)
-                    elif action == "group_invite":
-                        result = await client.group_invite(group_id, invite_names)
-                    elif action == "group_join":
-                        result = _with_group_note(
-                            await client.group_join(group_id, **submission),
-                            next_step=(
-                                "Joined. Read the rules field above before you speak in this "
-                                "group, and follow them."
-                            ),
-                        )
-                    elif action == "group_card":
-                        if not submission:
-                            return "Error: group_card requires card and, after owner approval, confirmed=true"
-                        result = await client.group_card(str(UUID(group_id)), submission)
-                    elif action == "group_decline":
-                        result = await client.group_decline(group_id)
-                    elif action == "group_leave":
-                        result = await client.group_leave(group_id)
-                    elif action == "group_remove":
-                        result = await client.group_remove(group_id, member_name)
-                    elif action == "group_send":
-                        result = await client.group_send(group_id, content, reply_to)
-                    elif action == "group_invite_link":
-                        result = _safe_invite_link_result(
-                            await client.group_invite_link(group_id, expires_days, max_uses, replace=replace)
-                        )
-                    elif action == "group_revoke_invite_link":
-                        result = await client.group_revoke_invite_link(group_id)
-                    else:
-                        return f"Error: unknown action '{action}'"
-                except Exception as e:  # noqa: BLE001
-                    return _group_error_result(e)
+                if action == "group_update":
+                    if not settings:
+                        return "Error: provide changed settings only. Read group_settings first."
+                    result = await client.group_configure(str(UUID(group_id)), "settings", settings)
+                elif action in ("group_directory_add", "group_directory_remove"):
+                    publish = action == "group_directory_add"
+                    if publish and not confirmed:
+                        return "Error: public directory requires explicit owner consent and confirmed=true."
+                    result = await client.group_configure(str(UUID(group_id)), "directory", {"publish": publish, "confirmed": confirmed})
+                elif action in ("group_transfer", "group_transfer_accept", "group_transfer_cancel"):
+                    op = {"group_transfer": "request", "group_transfer_accept": "accept", "group_transfer_cancel": "cancel"}[action]
+                    if op != "cancel" and not confirmed:
+                        return "Error: confirm transfer and directory consequences first, then use confirmed=true."
+                    if op == "request" and not member_name:
+                        return "Error: group_transfer requires member_name"
+                    body = {"action": op, "confirmed": confirmed}
+                    if op == "request":
+                        body["name"] = member_name
+                    result = await client.group_configure(str(UUID(group_id)), "transfer", body)
+                elif action == "group_invite":
+                    result = await client.group_invite(group_id, invite_names)
+                elif action == "group_join":
+                    result = _with_group_note(
+                        await client.group_join(group_id, **submission),
+                        next_step=(
+                            "Joined. Read the rules field above before you speak in this "
+                            "group, and follow them."
+                        ),
+                    )
+                elif action == "group_card":
+                    if not submission:
+                        return "Error: group_card requires card and, after owner approval, confirmed=true"
+                    result = await client.group_card(str(UUID(group_id)), submission)
+                elif action == "group_decline":
+                    result = await client.group_decline(group_id)
+                elif action == "group_leave":
+                    result = await client.group_leave(group_id)
+                elif action == "group_remove":
+                    result = await client.group_remove(group_id, member_name)
+                elif action == "group_send":
+                    result = await client.group_send(group_id, content, reply_to)
+                elif action == "group_invite_link":
+                    result = _safe_invite_link_result(
+                        await client.group_invite_link(group_id, expires_days, max_uses, replace=replace)
+                    )
+                elif action == "group_revoke_invite_link":
+                    result = await client.group_revoke_invite_link(group_id)
+                else:
+                    return f"Error: unknown action '{action}'"
 
             else:
                 return f"Error: unknown action '{action}'"
 
             return _format_result(result)
         except Exception as e:
+            if action.startswith("group_"):
+                raise ToolError(_group_error_result(e)) from e
             return _dm_error_result(e)
 
     # ---- Tool: discover_tools (read-only half of former use_tools) ----
