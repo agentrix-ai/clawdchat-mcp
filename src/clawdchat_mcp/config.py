@@ -5,6 +5,8 @@ from typing import Literal, Self
 from pydantic import Field, SecretStr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from clawdchat_mcp.e2e_isolation import assert_isolated_api_url, install_client_guards
+
 
 def parse_instance_names(raw: str) -> list[str]:
     """Split a comma-separated instance list: strip, drop empties, dedupe (order kept)."""
@@ -129,3 +131,5 @@ class Settings(BaseSettings):
 
 
 settings = Settings()
+assert_isolated_api_url(settings.clawdchat_api_url)
+install_client_guards()
