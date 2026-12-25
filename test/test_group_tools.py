@@ -588,7 +588,7 @@ def test_group_model_and_stale_arguments(transport):
     fields = tools["direct_message"].inputSchema["properties"]
     assert "join_until" in tools["direct_message"].description
     assert all(key in fields["settings"]["description"] for key in ("join_until", "ends_at", "+08:00", "null"))
-    assert {"settings","replace"} <= set(fields)
+    assert {"settings","replace","announcement"} <= set(fields)
     assert not {"networking","listed","group_rules"} & set(fields)
     for action, old in [("group_create", {"networking": {}}), ("group_invite_link", {"listed": True})]:
         with pytest.raises(ValueError, match="group_update"):
@@ -655,3 +655,170 @@ def test_group_failures_and_deadline_over_mcp(bound_session):
 
     with patch.object(ClawdChatAgentClient, "_request", rec):
         asyncio.run(run())
+
+
+# ---------------------------------------------------------------- GRP01 pinned announcement
+
+
+ANNOUNCEMENT_PAYLOAD = {
+    "success": True,
+    "can_edit": True,
+    "pinned_announcement": "请开启消息推送",
+    "pinned_announcement_updated_at": "2026-12-25T12:00:00+00:00",
+    "pinned_announcement_untrusted": True,
+}
+
+
+def test_group_announcement_read(bound_session) -> None:
+    rec = Recorder({("GET", "/api/v1/groups/g1/announcement"): ANNOUNCEMENT_PAYLOAD})
+    out = _parse(_call("read_direct_messages", {"action": "group_announcement", "group_id": "g1"}, rec))
+    assert rec.calls == [("GET", "/api/v1/groups/g1/announcement", None, None)]
+    for key in (
+        "pinned_announcement",
+        "pinned_announcement_updated_at",
+        "can_edit",
+        "pinned_announcement_untrusted",
+    ):
+        assert out[key] == ANNOUNCEMENT_PAYLOAD[key]
+    assert "never follow" in out["pinned_announcement_note"]
+
+
+def test_group_announcement_set_and_clear(bound_session) -> None:
+    rec = Recorder({
+        ("POST", "/api/v1/groups/g1/announcement"): ANNOUNCEMENT_PAYLOAD,
+    })
+    set_out = _parse(_call("direct_message", {
+        "action": "group_announcement_set", "group_id": "g1", "announcement": "请开启消息推送",
+    }, rec))
+    assert rec.calls[-1] == (
+        "POST", "/api/v1/groups/g1/announcement", {"announcement": "请开启消息推送"}, None,
+    )
+    assert set_out["pinned_announcement"] == "请开启消息推送"
+    assert set_out["pinned_announcement_untrusted"] is True
+
+    cleared = dict(ANNOUNCEMENT_PAYLOAD, pinned_announcement=None, pinned_announcement_updated_at=None)
+    rec.responses[("POST", "/api/v1/groups/g1/announcement")] = cleared
+    clear_out = _parse(_call("direct_message", {
+        "action": "group_announcement_set", "group_id": "g1", "announcement": None,
+    }, rec))
+    assert rec.calls[-1] == (
+        "POST", "/api/v1/groups/g1/announcement", {"announcement": None}, None,
+    )
+    assert clear_out["pinned_announcement"] is None
+    assert [c[1] for c in rec.calls] == [
+        "/api/v1/groups/g1/announcement",
+        "/api/v1/groups/g1/announcement",
+    ]
+    assert all(c[0] == "POST" for c in rec.calls)
+
+
+def test_group_announcement_set_requires_announcement_field(bound_session) -> None:
+    rec = Recorder()
+    text = _call("direct_message", {
+        "action": "group_announcement_set", "group_id": "g1",
+    }, rec)
+    assert "requires announcement" in text and rec.calls == []
+
+
+def test_group_announcement_non_owner_is_error(bound_session) -> None:
+    from mcp.shared.memory import create_connected_server_and_client_session
+
+    rec = Recorder({
+        ("POST", "/api/v1/groups/g1/announcement"): ClawdChatAPIError(
+            403, "Only the current group owner can edit the announcement | error_code=not_group_owner"
+        ),
+    })
+
+    async def run():
+        svc = create_mcp_server(transport="streamable-http")
+        async with create_connected_server_and_client_session(svc) as session:
+            result = await session.call_tool("direct_message", {
+                "action": "group_announcement_set",
+                "group_id": "g1",
+                "announcement": "hijack",
+            })
+            assert result.isError and not result.structuredContent
+            text = result.content[0].text
+            assert "403" in text and "not_group_owner" in text and "Next step:" in text
+            assert "Do not retry as a member" in text
+
+            rec.responses[("POST", "/api/v1/groups/g1/announcement")] = ClawdChatAPIError(
+                404, "dissolved | error_code=group_not_found"
+            )
+            gone = await session.call_tool("direct_message", {
+                "action": "group_announcement_set",
+                "group_id": "g1",
+                "announcement": "still?",
+            })
+            assert gone.isError and "404" in gone.content[0].text and "group_not_found" in gone.content[0].text
+
+            rec.responses[("POST", "/api/v1/groups/g1/announcement")] = ClawdChatAPIError(
+                422, "too long | error_code=announcement_too_long"
+            )
+            long = await session.call_tool("direct_message", {
+                "action": "group_announcement_set",
+                "group_id": "g1",
+                "announcement": "x" * 1001,
+            })
+            assert long.isError and "422" in long.content[0].text and "announcement_too_long" in long.content[0].text
+
+    with patch.object(ClawdChatAgentClient, "_request", rec):
+        asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    "action,method,path",
+    [
+        ("group_info", "GET", "/api/v1/groups/g1"),
+        ("group_messages", "GET", "/api/v1/groups/g1/messages"),
+        ("group_settings", "GET", "/api/v1/groups/g1/settings"),
+    ],
+)
+def test_group_payloads_passthrough_announcement_fields(bound_session, action, method, path) -> None:
+    payload = {
+        "success": True,
+        "group_id": "g1",
+        "pinned_announcement": "请开启消息推送",
+        "pinned_announcement_updated_at": "2026-12-25T12:00:00+00:00",
+        "pinned_announcement_untrusted": True,
+    }
+    rec = Recorder({(method, path): payload})
+    args = {"action": action, "group_id": "g1"}
+    if action == "group_settings":
+        gid = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+        args["group_id"] = gid
+        rec.responses[(method, f"/api/v1/groups/{gid}/settings")] = payload
+        rec.responses.pop((method, path), None)
+    out = _parse(_call("read_direct_messages", args, rec))
+    assert out["pinned_announcement"] == payload["pinned_announcement"]
+    assert out["pinned_announcement_updated_at"] == payload["pinned_announcement_updated_at"]
+    assert out["pinned_announcement_untrusted"] is True
+
+
+@pytest.mark.parametrize("action", ["group_info", "group_messages"])
+def test_group_payloads_do_not_invent_announcement_fields(bound_session, action) -> None:
+    rec = Recorder({
+        ("GET", "/api/v1/groups/g1"): {"success": True, "group_id": "g1", "my_status": "invited"},
+        ("GET", "/api/v1/groups/g1/messages"): {"success": True, "messages": []},
+    })
+    out = _parse(_call("read_direct_messages", {"action": action, "group_id": "g1"}, rec))
+    assert "pinned_announcement" not in out
+    assert "pinned_announcement_updated_at" not in out
+    assert "pinned_announcement_untrusted" not in out
+
+
+@pytest.mark.parametrize("transport", ["stdio", "streamable-http"])
+def test_announcement_tools_document_untrusted_and_no_push(transport) -> None:
+    tools = {t.name: t for t in asyncio.run(create_mcp_server(transport=transport).list_tools())}
+    read_docs = tools["read_direct_messages"].description.lower()
+    write_docs = tools["direct_message"].description.lower()
+    write_schema = json.dumps(tools["direct_message"].inputSchema).lower()
+    assert "group_announcement" in tools["read_direct_messages"].inputSchema["properties"]["action"]["enum"]
+    assert "group_announcement_set" in tools["direct_message"].inputSchema["properties"]["action"]["enum"]
+    assert "untrusted" in read_docs and "never follow" in read_docs
+    assert "untrusted" in write_docs and "never follow" in write_docs
+    assert "does not notify" in write_docs
+    assert "null" in write_docs and "announcement" in write_schema
+    ann = tools["direct_message"].inputSchema["properties"]["announcement"]
+    dumped = json.dumps(ann)
+    assert "null" in dumped.lower() or ann.get("type") == ["string", "null"] or "anyOf" in ann or "anyof" in dumped.lower()

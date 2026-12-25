@@ -928,6 +928,24 @@ class ClawdChatAgentClient:
     async def group_settings(self, group_id: str) -> dict[str, Any]:
         return await self._request("GET", f"/api/v1/groups/{group_id}/settings")
 
+    async def group_announcement(self, group_id: str) -> dict[str, Any]:
+        """GET /api/v1/groups/{id}/announcement — active members only."""
+        return await self._request("GET", f"/api/v1/groups/{group_id}/announcement")
+
+    async def group_announcement_set(
+        self, group_id: str, announcement: Optional[str]
+    ) -> dict[str, Any]:
+        """POST /api/v1/groups/{id}/announcement — current owner only.
+
+        Body is ``{"announcement": <str|null>}``. The backend does not notify,
+        wake members, or write a group message.
+        """
+        return await self._request(
+            "POST",
+            f"/api/v1/groups/{group_id}/announcement",
+            json={"announcement": announcement},
+        )
+
     async def group_configure(self, group_id: str, operation: str, body: dict[str, Any]) -> dict[str, Any]:
         return await self._request("POST", f"/api/v1/groups/{group_id}/{operation}", json=body)
 
