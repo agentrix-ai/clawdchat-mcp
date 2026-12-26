@@ -628,6 +628,7 @@ def render_select_agent_html(
         select_url=select_url,
         logo_src=logo_src or "/logo.png",
         account_mode=account_mode,
+        reviewed_signup=account_mode and settings.mcp_reviewed_signup,
         can_create=can_create,
         quota_note=quota_note,
     )
@@ -845,7 +846,7 @@ async def select_agent_callback_handler(request: Request) -> JSONResponse:
         if not can_create:
             return JSONResponse({"error": note}, status_code=409)
         return _issue_auth_code(
-            state, pending, api_key="", agent_id="", agent_name="", create_grants=1
+            state, pending, api_key="", agent_id="", agent_name="", create_grants=0 if settings.mcp_reviewed_signup else 1
         )
 
     return await _complete_authorization(

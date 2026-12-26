@@ -32,6 +32,9 @@ class Settings(BaseSettings):
     # ClawdChat API (authentication delegated to ClawdChat as Identity Provider)
     clawdchat_api_url: str = "https://clawdchat.ai"
 
+    # Enable only after every site worker supports reviewed device signup.
+    mcp_reviewed_signup: bool = False
+
     # Agent API Key (optional, stdio mode fallback)
     clawdchat_api_key: str = ""
 
