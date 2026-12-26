@@ -94,7 +94,9 @@ async def reviewed_create(*, origin, token, owner, agent_id, suggestions, still_
                 code = data["user_code"]
                 url = origin + "/api/v1/auth/device/verify?code=" + code
                 ttl = min(int(data["expires_in"]), 900)
-                if (data.get("mode") != "account" or not re.fullmatch("[A-Z]+-[0-9]{4}", code)
+                if (data.get("mode") != "account"
+                        or (data.get("guidance") or {}).get("onboarding_version") != 1
+                        or not re.fullmatch("[A-Z]+-[0-9]{4}", code)
                         or data["verification_uri_complete"] != url or not data["device_code"]
                         or ttl <= 0):
                     return _stop(_RECOVER)

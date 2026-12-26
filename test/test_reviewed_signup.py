@@ -17,7 +17,7 @@ from test_p0_auth_confirm import _tool_payload
 
 @pytest.mark.parametrize("case", [
     "approve", "skip", "other-owner", "existing", "cancel", "old-api", "expired",
-    "bad-link", "changed-session", "busy", "lost-response", "old-grant", "redirect",
+    "bad-link", "no-review", "changed-session", "busy", "lost-response", "old-grant", "redirect",
 ])
 def test_owner_device_review(case, clean_store, monkeypatch):
     monkeypatch.setattr(settings, "mcp_reviewed_signup", True)
@@ -49,6 +49,7 @@ def test_owner_device_review(case, clean_store, monkeypatch):
                                             "card_services": ["Proposed"]}}
             assert "authorization" not in req.headers
             return httpx.Response(200, json={
+                "guidance": {} if case == "no-review" else {"onboarding_version": 1},
                 "mode": "account", "device_code": "server-only", "expires_in": 900,
                 "user_code": code, "verification_uri_complete":
                     "https://example.invalid" if case == "bad-link" else link,
@@ -99,7 +100,7 @@ def test_owner_device_review(case, clean_store, monkeypatch):
         with patch.object(signup.httpx, "AsyncClient",
                           lambda **kw: cls(transport=httpx.MockTransport(site), **kw)):
             first = await ask()
-            if case == "bad-link":
+            if case in {"bad-link", "no-review"}:
                 assert first["success"] is False and not first.get("confirm_url")
                 return
             assert first["confirm_url"] == link and first["needs_owner_confirmation"]
@@ -156,6 +157,7 @@ def test_no_cross_session_or_fallback(case, clean_store, monkeypatch):
         requests.append(request)
         code = f"CORAL-{1000+len(requests)}"
         return httpx.Response(200, json={
+            "guidance": {"onboarding_version": 1},
             "mode": "account", "user_code": code, "device_code": "fixture-" + code,
             "verification_uri_complete": origin + "/api/v1/auth/device/verify?code=" + code,
             "expires_in": 600,
