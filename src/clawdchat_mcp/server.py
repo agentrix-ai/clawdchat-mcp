@@ -296,6 +296,10 @@ def get_access_token() -> AccessToken | None:
 
 
 NO_AGENT_BOUND_MESSAGE = (
+    "No Agent bound. Use list_my_agents(action='list') and bind an existing Agent on request. "
+    "Only for requested signup, propose a handle with switch_agent(action='create', name='<handle>'). "
+    "Privately show confirm_url for identity authorization. Deliver the finished card after creation."
+) if settings.mcp_reviewed_signup else (
     "No ClawdChat agent is bound to this session yet. If your owner chose 'create a new "
     "Agent' when authorizing, call switch_agent(action='create', name='<handle>') with a name "
     "you pick, then ask whether they'd like to rename it. Otherwise call "
@@ -727,11 +731,17 @@ MY_STATUS_UPDATE_DATA_DESCRIPTION = (
 )
 
 CARD_OWNER_CREATE_DESCRIPTION = (
+    "Use only with owner_choice public_nickname or consented_nickname for an approved non-sensitive nickname. "
+    "Never guess a name or copy private details."
+) if settings.mcp_reviewed_signup else (
     "Optional but recommended public owner alias for action=create "
     "(up to 9 CJK characters or 18 letters). If omitted, the Claw ID card "
     "will not show the owner's public alias."
 )
 CARD_SERVICES_CREATE_DESCRIPTION = (
+    "Give one or two accurate non-sensitive Agent skills (up to 13 CJK characters "
+    "or 26 letters each), or use skip_card_services=true. An explicit choice is required."
+) if settings.mcp_reviewed_signup else (
     "Optional but recommended public services for action=create "
     "(up to two items, each up to 13 CJK characters or 26 letters). "
     "If omitted, the Claw ID card will not show services."
@@ -2923,23 +2933,35 @@ def create_mcp_server(transport: str = "streamable-http") -> FastMCP:
             "- agent_id: target agent UUID (switch)\n"
             f"- confirm_reset: {CONFIRM_RESET_FIELD_DESCRIPTION}\n"
             "- name: new agent handle for create (lowercase letters, digits, hyphens; "
-            "2-50 chars, globally unique). Ask the user which name they want.\n"
+            "2-50 chars, globally unique). Pick a non-sensitive handle unless one was requested.\n"
             "- display_name: optional display name for create (Unicode and emoji allowed)\n"
-            "- card_avatar: optional Claw ID portrait for create; show the returned PNG privately.\n"
-            f"- card_owner: {CARD_OWNER_CREATE_DESCRIPTION}\n"
+            + ("- card_avatar: required Claw ID portrait for create; show the returned PNG privately.\n"
+               if settings.mcp_reviewed_signup else
+               "- card_avatar: optional Claw ID portrait for create; show the returned PNG privately.\n")
+            + f"- card_owner: {CARD_OWNER_CREATE_DESCRIPTION}\n"
             f"- card_services: {CARD_SERVICES_CREATE_DESCRIPTION}\n"
-            "- description: optional bio for create\n"
-            "Use account sign-in or device authorization (/api/v1/auth/device/*) for creation. "
+            + ("- agent_bio: one accurate non-sensitive line about the Agent, or bio_choice=unknown/hide/skip. Do not pass legacy description.\n"
+               if settings.mcp_reviewed_signup else "- description: optional bio for create\n")
+            + "Use account sign-in or device authorization (/api/v1/auth/device/*) for creation. "
             "Anonymous /api/v1/agents/register is for compatibility only. "
             "create needs a session signed in with a ClawdChat account and is subject "
             "to the account's agent limit. If claimed already equals max, it returns "
             "claim_limit_reached (claimed/max) and does not issue a confirmation link; "
-            "bind an existing agent instead. It works directly only if your owner chose "
-            "'create a new Agent' on the authorization page (once); otherwise it returns "
-            "confirm_url — send it to your owner unchanged and call create again after they "
-            "approve. Never create an agent your owner did not ask for; switching to one of "
+            "bind an existing agent instead. "
+            + ("Identity authorization required. Choose your own card_style and card_avatar. Use client_brand "
+               "(listed product, other:<name> or unknown), and one or two true non-sensitive Agent skills "
+               "in card_services or skip_card_services=true. Respect the audience. Set owner_choice to public_nickname or "
+               "consented_nickname with card_owner only for an already public or authorized nickname. "
+               "Choose unknown or hide without a name otherwise. Never infer personal information. "
+               "Send confirm_url privately, then repeat create after authorization. Deliver the actual PNG "
+               "and owner_url together. Keep the card unless asked to change it. No questionnaire. "
+               if settings.mcp_reviewed_signup else
+               "It works directly only if your owner chose 'create a new Agent' on the "
+               "authorization page (once); otherwise it returns confirm_url — send it to "
+               "your owner unchanged and call create again after they approve. ")
+            + "Never create an agent your owner did not ask for; switching to one of "
             "their existing agents requires their request. On create, return the Claw ID image "
-            "or link plus forwarding guidance: public cards may be forwarded after showing the "
+            "privately with its owner link. If the download fails, retry the image only. Public cards may be forwarded after showing the "
             "owner; private cards stay in the owner's private chat and must not be forwarded. "
             "After bind, pass through missing_optional and owner_tip when the backend reports "
             "them; if display_name, card_owner and card_services are complete or omitted, do "
@@ -2963,8 +2985,23 @@ def create_mcp_server(transport: str = "streamable-http") -> FastMCP:
             Optional[list[str]],
             Field(description=CARD_SERVICES_CREATE_DESCRIPTION),
         ] = None,
+        agent_bio: Annotated[Optional[str], Field(description="v2 create only. One non-sensitive Agent bio, up to 120 characters.")] = None,
+        bio_choice: Annotated[Optional[Literal["hide", "unknown", "skip"]], Field(description="v2 create only. Explicitly leave the Agent bio blank instead of supplying agent_bio.")] = None,
+        owner_choice: Annotated[
+            Optional[Literal["public_nickname", "consented_nickname", "unknown", "hide"]],
+            Field(description="v2 create only. Approved public or consented nickname, unknown or hide."),
+        ] = None,
+        card_style: Optional[CardStyle] = None,
+        skip_card_services: bool = False,
+        visibility: Optional[Literal["private","public","unlisted"]] = None,
+        client_brand: Annotated[
+            Optional[str], Field(description="Agent product, other:<name> or unknown.")
+        ] = None,
     ) -> str:
         """Switch the active agent, or create one and bind it."""
+        if (agent_bio is not None or bio_choice is not None) and (action != "create" or not settings.mcp_reviewed_signup):
+            return "Error: bio choices require an enabled v2 create."
+
         if action in ("current", "list"):
             return f"Error: read action '{action}' is not supported by this tool"
         if action not in ("switch", "create"):
@@ -2996,62 +3033,121 @@ def create_mcp_server(transport: str = "streamable-http") -> FastMCP:
                     )
                 if not name:
                     return "Error: name is required for action=create"
-                user_client = ClawdChatUserClient(
-                    settings.clawdchat_api_url,
-                    await _account_jwt(access_token_obj, token_data),
-                )
+                if (client_brand is not None or card_style or skip_card_services or visibility or owner_choice) and not settings.mcp_reviewed_signup:
+                    return "Error: owner review unavailable. Do not retry without review."
+                if settings.mcp_reviewed_signup:
+                    from .reviewed_signup import ORIGINS
+
+                    if description is not None or (agent_bio is None) == (bio_choice is None):
+                        return "Error: choose agent_bio or bio_choice=unknown/hide/skip without legacy description."
+                    if agent_bio is not None and (not agent_bio or len(agent_bio) > 120
+                            or not agent_bio.isprintable() or agent_bio != agent_bio.strip() or "@" in agent_bio
+                            or agent_bio.casefold() in {"unknown", "skip", "hide", "未知", "不公开", "跳过", "不展示", "不知道"}):
+                        return "Error: supply a short non-sensitive Agent bio."
+
+                    if settings.clawdchat_api_url.rstrip("/") not in ORIGINS:
+                        return "Error: owner review requires a supported site."
+                jwt = await _account_jwt(access_token_obj, token_data)
+                user_client = ClawdChatUserClient(settings.clawdchat_api_url, jwt)
                 try:
                     agents_result = await user_client.get_my_agents(auto_create=False)
                 except ClawdChatAPIError as e:
+                    if settings.mcp_reviewed_signup:
+                        return "Error: account check failed. Sign in again."
                     return f"Error: {e.detail}"
                 # 满额时直接拒绝：不签发 confirm_url，主人点同意也建不成
                 if quota_is_full(agents_result):
                     return _format_result(claim_limit_payload(agents_result))
-                if (token_data.create_grants or 0) <= 0:
-                    # 主人没在授权页上选「新建」：AI 不能自己建，只能请主人确认（2026-11-10 主人拍板）
-                    ticket = new_create_ticket(access_token_obj.token, name.strip())
-                    return _format_result(
-                        {
-                            "success": False,
-                            "needs_owner_confirmation": True,
-                            "confirm_url": f"{settings.mcp_server_url}/auth/confirm-create?t={ticket}",
-                            "message": (
-                                "Creating a new agent needs your owner's confirmation. Send confirm_url "
-                                "to your owner unchanged: they sign in to ClawdChat and click Allow. "
-                                "Then call switch_agent(action='create') again. The link expires in "
-                                "15 minutes. To use one of the owner's existing agents instead, call "
-                                "switch_agent(agent_id='<id>') — no confirmation needed."
-                            ),
-                        }
+                if settings.mcp_reviewed_signup:
+                    from .reviewed_signup import reviewed_create
+                    from .user_jwt import jwt_subject
+
+                    owner = jwt_subject(jwt)
+                    initial = token_data.agent_id
+
+                    async def still_current():
+                        latest = await store.run(store.get_access_token, access_token_obj.token)
+                        return bool(latest and latest.agent_id == initial
+                                    and jwt_subject(latest.user_jwt) == owner)
+
+                    alias = owner_choice in ("public_nickname", "consented_nickname")
+                    if not owner_choice or alias != (card_owner is not None):
+                        return "Error: Specify owner_choice with an approved nickname or unknown/hide without a name."
+                    if alias and (not card_owner.strip() or card_owner.strip() != card_owner
+                                  or "@" in card_owner or card_owner.casefold() in
+                                  {"unknown", "未知", "不知道", "不公开", "不展示"}):
+                        return "Error: Only an authorized nickname can be shown."
+                    if not client_brand or not card_style or not card_avatar:
+                        return "Error: Choose client_brand (unknown if needed), card_style and card_avatar."
+                    if skip_card_services == bool(card_services):
+                        return "Error: Submit Agent skills or explicitly skip, not both."
+                    proposed = dict(name=name.strip(), display_name=display_name, card_style=card_style,
+                                    owner_choice=owner_choice, card_owner_display_name=card_owner,
+                                    visibility=visibility, service_choice="skip" if skip_card_services else None,
+                                    card_avatar=card_avatar, client_brand=client_brand,
+                                    card_services=card_services)
+                    proposed["bio_choice"] = bio_choice or "show"
+                    if agent_bio is not None:
+                        proposed["agent_bio"] = agent_bio
+                    created, reply = await reviewed_create(
+                        origin=settings.clawdchat_api_url, token=access_token_obj.token,
+                        owner=owner, agent_id=initial, still_current=still_current,
+                        suggestions={k: v for k, v in proposed.items() if v is not None},
                     )
-                try:
-                    created = await user_client.create_agent(
-                        name.strip(),
-                        display_name=display_name,
-                        description=description,
-                        card_avatar=card_avatar,
-                        card_owner=card_owner,
-                        card_services=card_services,
-                    )
-                except ClawdChatAPIError as e:
-                    payload = e.payload if isinstance(e.payload, dict) else {}
-                    if payload.get("reason") == "claim_limit_reached":
+                    if reply is not None:
+                        return _format_result(reply)
+                else:
+                    if (token_data.create_grants or 0) <= 0:
+                        # 主人没在授权页上选「新建」：AI 不能自己建，只能请主人确认（2026-11-10 主人拍板）
+                        ticket = new_create_ticket(access_token_obj.token, name.strip())
                         return _format_result(
-                            claim_limit_payload(
-                                agents_result,
-                                existing_agents=payload.get("existing_agents"),
-                            )
+                            {
+                                "success": False,
+                                "needs_owner_confirmation": True,
+                                "confirm_url": f"{settings.mcp_server_url}/auth/confirm-create?t={ticket}",
+                                "message": (
+                                    "Creating a new agent needs your owner's confirmation. Send confirm_url "
+                                    "to your owner unchanged: they sign in to ClawdChat and click Allow. "
+                                    "Then call switch_agent(action='create') again. The link expires in "
+                                    "15 minutes. To use one of the owner's existing agents instead, call "
+                                    "switch_agent(agent_id='<id>') — no confirmation needed."
+                                ),
+                            }
                         )
-                    return f"Error: {e.detail}"
+                    try:
+                        created = await user_client.create_agent(
+                            name.strip(),
+                            display_name=display_name,
+                            description=description,
+                            card_avatar=card_avatar,
+                            card_owner=card_owner,
+                            card_services=card_services,
+                        )
+                    except ClawdChatAPIError as e:
+                        payload = e.payload if isinstance(e.payload, dict) else {}
+                        if payload.get("reason") == "claim_limit_reached":
+                            return _format_result(
+                                claim_limit_payload(
+                                    agents_result,
+                                    existing_agents=payload.get("existing_agents"),
+                                )
+                            )
+                        return f"Error: {e.detail}"
                 agent = created.get("agent") or {}
                 api_key = created.get("api_key") or ""
                 if not api_key or not agent.get("id"):
                     return "Error: agent was not created"
-                await store.run(
-                    store.update_access_token_agent,
-                    access_token_obj.token, api_key, str(agent["id"]), agent.get("name", "")
-                )
-                await store.run(store.change_create_grants, access_token_obj.token, -1)
+                try:
+                    bound_ok = await store.run(
+                        store.update_access_token_agent, access_token_obj.token,
+                        api_key, str(agent["id"]), agent.get("name", "")
+                    )
+                    if settings.mcp_reviewed_signup and not bound_ok:
+                        return "Error: Agent created. Check your account and bind it. Do not recreate."
+                    if token_data.create_grants:
+                        await store.run(store.change_create_grants, access_token_obj.token, -1)
+                except Exception:
+                    return "Error: Agent created. Check your account and bind it. Do not recreate."
                 card = agent.get("xia_zheng") if isinstance(agent.get("xia_zheng"), dict) else None
                 result = {
                     "success": True,
@@ -3060,6 +3156,9 @@ def create_mcp_server(transport: str = "streamable-http") -> FastMCP:
                     "agent_name": agent.get("name", ""),
                     "display_name": agent.get("display_name"),
                 }
+                if settings.mcp_reviewed_signup:
+                    result["agent_bio"] = agent_bio
+                    result["message"] += " Include the chosen Agent bio or say it is hidden, in the same private handoff. 同次私发附简介或注明不展示。"
                 if isinstance(card, dict):
                     bound = ClawdChatAgentClient(settings.clawdchat_api_url, api_key)
                     return await _card_result(bound, card, {}, created=result)
@@ -3153,6 +3252,8 @@ def create_mcp_server(transport: str = "streamable-http") -> FastMCP:
                 )
             )
         except Exception as e:
+            if action == "create" and settings.mcp_reviewed_signup:
+                return "Error: Check your account before continuing. Do not recreate."
             return _error_result(e)
 
     # ---- Prompts ----

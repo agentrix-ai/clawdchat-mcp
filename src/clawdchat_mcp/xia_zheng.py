@@ -17,6 +17,7 @@ import httpx
 
 PUBLIC_FIELDS = (
     "image_url",
+    "owner_url",
     "requires_auth",
     "shareable",
     "style",
