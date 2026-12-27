@@ -2948,8 +2948,7 @@ def create_mcp_server(transport: str = "streamable-http") -> FastMCP:
         ] = None,
         owner_choice: Annotated[
             Optional[Literal["public_nickname", "consented_nickname", "unknown", "hide"]],
-            Field(description="v2 create only. Approved public or consented nickname, unknown or hide. "
-                              "仅新建，已有公开昵称、获准昵称、未知或不展示。"),
+            Field(description="v2 create only. Approved public or consented nickname, unknown or hide."),
         ] = None,
         card_style: Optional[CardStyle] = None,
         skip_card_services: bool = False,
