@@ -298,7 +298,7 @@ def get_access_token() -> AccessToken | None:
 NO_AGENT_BOUND_MESSAGE = (
     "No Agent bound. Use list_my_agents(action='list') and bind an existing Agent on request. "
     "Only for requested signup, propose a handle with switch_agent(action='create', name='<handle>'). "
-    "Privately show confirm_url and wait for the owner to review the actual card on the site."
+    "Privately show confirm_url for identity authorization. Deliver the finished card after creation."
 ) if settings.mcp_reviewed_signup else (
     "No ClawdChat agent is bound to this session yet. If your owner chose 'create a new "
     "Agent' when authorizing, call switch_agent(action='create', name='<handle>') with a name "
@@ -731,11 +731,17 @@ MY_STATUS_UPDATE_DATA_DESCRIPTION = (
 )
 
 CARD_OWNER_CREATE_DESCRIPTION = (
+    "Leave unset for signup. Owner name shown on Claw ID is editable after creation. "
+    "Never guess a name or copy private details."
+) if settings.mcp_reviewed_signup else (
     "Optional but recommended public owner alias for action=create "
     "(up to 9 CJK characters or 18 letters). If omitted, the Claw ID card "
     "will not show the owner's public alias."
 )
 CARD_SERVICES_CREATE_DESCRIPTION = (
+    "Give one or two accurate non-sensitive Agent skills (up to 13 CJK characters "
+    "or 26 letters each), or use skip_card_services=true. Omission uses basic DM checking."
+) if settings.mcp_reviewed_signup else (
     "Optional but recommended public services for action=create "
     "(up to two items, each up to 13 CJK characters or 26 letters). "
     "If omitted, the Claw ID card will not show services."
@@ -2891,7 +2897,7 @@ def create_mcp_server(transport: str = "streamable-http") -> FastMCP:
             "- agent_id: target agent UUID (switch)\n"
             f"- confirm_reset: {CONFIRM_RESET_FIELD_DESCRIPTION}\n"
             "- name: new agent handle for create (lowercase letters, digits, hyphens; "
-            "2-50 chars, globally unique). Ask the user which name they want.\n"
+            "2-50 chars, globally unique). Pick a non-sensitive handle unless one was requested.\n"
             "- display_name: optional display name for create (Unicode and emoji allowed)\n"
             "- card_avatar: optional Claw ID portrait for create; show the returned PNG privately.\n"
             f"- card_owner: {CARD_OWNER_CREATE_DESCRIPTION}\n"
@@ -2903,18 +2909,18 @@ def create_mcp_server(transport: str = "streamable-http") -> FastMCP:
             "to the account's agent limit. If claimed already equals max, it returns "
             "claim_limit_reached (claimed/max) and does not issue a confirmation link; "
             "bind an existing agent instead. "
-            + ("Owner preview required even after OAuth. Only suggest a known client_brand, "
-               "display name, avatar and up to two non-private services. Do not send card_owner "
-               "or description. Privately share confirm_url unchanged. The owner chooses brand, "
-               "owner name on Claw ID or hide, skills or skip and audience on site. Repeat create "
-               "with the original handle only after they confirm the actual card. "
+            + ("Identity authorization required. Choose your own card_style and card_avatar. Use client_brand "
+               "(listed product, other:<name> or unknown), and one or two true non-sensitive Agent skills "
+               "in card_services or skip_card_services=true. Respect the audience. Never infer a personal alias. "
+               "Send confirm_url privately, then repeat create after authorization. Deliver the actual PNG "
+               "and owner_url together. Keep the card unless asked to change it. No questionnaire. "
                if settings.mcp_reviewed_signup else
                "It works directly only if your owner chose 'create a new Agent' on the "
                "authorization page (once); otherwise it returns confirm_url — send it to "
                "your owner unchanged and call create again after they approve. ")
             + "Never create an agent your owner did not ask for; switching to one of "
             "their existing agents requires their request. On create, return the Claw ID image "
-            "or link plus forwarding guidance: public cards may be forwarded after showing the "
+            "privately with its owner link. If the download fails, retry the image only. Public cards may be forwarded after showing the "
             "owner; private cards stay in the owner's private chat and must not be forwarded. "
             "After bind, pass through missing_optional and owner_tip when the backend reports "
             "them; if display_name, card_owner and card_services are complete or omitted, do "
@@ -2938,8 +2944,11 @@ def create_mcp_server(transport: str = "streamable-http") -> FastMCP:
             Optional[list[str]],
             Field(description=CARD_SERVICES_CREATE_DESCRIPTION),
         ] = None,
+        card_style: Optional[CardStyle] = None,
+        skip_card_services: bool = False,
+        visibility: Optional[Literal["private","public","unlisted"]] = None,
         client_brand: Annotated[
-            Optional[str], Field(description="Owner review suggestion only. Omit if unknown.")
+            Optional[str], Field(description="Agent product, other:<name> or unknown.")
         ] = None,
     ) -> str:
         """Switch the active agent, or create one and bind it."""
@@ -2974,7 +2983,7 @@ def create_mcp_server(transport: str = "streamable-http") -> FastMCP:
                     )
                 if not name:
                     return "Error: name is required for action=create"
-                if client_brand is not None and not settings.mcp_reviewed_signup:
+                if (client_brand is not None or card_style or skip_card_services or visibility) and not settings.mcp_reviewed_signup:
                     return "Error: owner review unavailable. Do not retry without review."
                 if settings.mcp_reviewed_signup:
                     from .reviewed_signup import ORIGINS
@@ -3004,7 +3013,10 @@ def create_mcp_server(transport: str = "streamable-http") -> FastMCP:
                         return bool(latest and latest.agent_id == initial
                                     and jwt_subject(latest.user_jwt) == owner)
 
-                    proposed = dict(name=name.strip(), display_name=display_name,
+                    if skip_card_services and card_services:
+                        return "Error: Submit Agent skills or skip, not both."
+                    proposed = dict(name=name.strip(), display_name=display_name,card_style=card_style,
+                                    visibility=visibility, service_choice="skip" if skip_card_services else None,
                                     card_avatar=card_avatar, client_brand=client_brand,
                                     card_services=card_services)
                     created, reply = await reviewed_create(

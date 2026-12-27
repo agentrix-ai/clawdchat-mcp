@@ -17,7 +17,7 @@ from test_p0_auth_confirm import _tool_payload
 
 @pytest.mark.parametrize("case", [
     "approve", "skip", "other-owner", "existing", "cancel", "old-api", "expired",
-    "bad-link", "no-review", "changed-session", "busy", "lost-response", "old-grant", "redirect",
+    "bad-link", "no-review", "changed-session", "busy", "lost-response", "old-grant", "redirect", "owner-smuggled", "changed-defaults",
 ])
 def test_owner_device_review(case, clean_store, monkeypatch):
     monkeypatch.setattr(settings, "mcp_reviewed_signup", True)
@@ -26,12 +26,12 @@ def test_owner_device_review(case, clean_store, monkeypatch):
     monkeypatch.setattr(signup, "_pending", {})
     backend = _backend(["user-1"])
     submitted = []
-    approved = {"name": "edited", "visibility": "private", "client_brand": "unknown",
+    approved = {"name": "proposed", "card_style":"event", "card_avatar":"artist", "visibility": "private", "client_brand": "unknown",
                 "card_services": [] if case == "skip" else ["Edit articles"]}
-    if case != "skip":
+    if case == "owner-smuggled":
         approved["card_owner_display_name"] = "Reviewed"
     claims = {"sub": "user-2" if case == "other-owner" else "user-1",
-              "typ": "agent_setup", "ch": "new"}
+              "typ": "agent_setup", "agent_defaults":True, "ch": "new"}
     if case != "old-api":
         claims["registration_digest"] = "f" * 64
     setup = "demo." + base64.urlsafe_b64encode(json.dumps(claims).encode()).decode() + ".fixture"
@@ -44,12 +44,12 @@ def test_owner_device_review(case, clean_store, monkeypatch):
         assert str(req.url).startswith(origin + "/api/v1/")
         data = json.loads(req.content)
         if req.url.path.endswith("/device/code"):
-            assert data == {"mode": "account", "onboarding_version": 1,
+            assert data == {"mode": "account", "onboarding_version": 2,
                             "suggestions": {"name": "proposed", "client_brand": "ChatGPT",
                                             "card_services": ["Proposed"]}}
             assert "authorization" not in req.headers
             return httpx.Response(200, json={
-                "guidance": {} if case == "no-review" else {"onboarding_version": 1},
+                "guidance": {} if case == "no-review" else {"onboarding_version": 2},
                 "mode": "account", "device_code": "server-only", "expires_in": 900,
                 "user_code": code, "verification_uri_complete":
                     "https://example.invalid" if case == "bad-link" else link,
@@ -76,7 +76,7 @@ def test_owner_device_review(case, clean_store, monkeypatch):
         submitted.append(data)
         if case == "lost-response":
             raise httpx.ReadTimeout("sensitive-error")
-        return httpx.Response(200, json={"agent": {"name": "edited", "id": "new-id"},
+        return httpx.Response(200, json={"agent": {"name": "proposed", "card_style":"event", "card_avatar":"artist", "id": "new-id"},
                                          "api_key": "secret-new"})
 
     async def calls(mcp, client_id, access, consent):
@@ -85,12 +85,12 @@ def test_owner_device_review(case, clean_store, monkeypatch):
         if case == "old-grant":
             store.change_create_grants(access, 1)
 
-        async def ask():
+        async def ask(*, changed=False):
             with _as(access, client_id):
                 result = _tool_payload(await mcp.call_tool("switch_agent", {
                     "action": "create", "name": "proposed", "client_brand": "ChatGPT",
                     "card_owner": "NeverPrefill", "description": "PrivateBio",
-                    "card_services": ["Proposed"]}))
+                    "card_services": ["Changed" if changed else "Proposed"]}))
             for marker in ("secret-new", setup, "server-only", "sensitive-error",
                            "NeverPrefill", "PrivateBio", "example.invalid", "Reviewed"):
                 assert marker not in json.dumps(result)
@@ -106,6 +106,10 @@ def test_owner_device_review(case, clean_store, monkeypatch):
             assert first["confirm_url"] == link and first["needs_owner_confirmation"]
             assert await ask() == first
             assert not submitted
+            if case == "changed-defaults":
+                assert (await ask(changed=True))["success"] is False
+                assert not signup._pending and not signup._active and not submitted
+                return
             if case == "expired":
                 from dataclasses import replace
                 key = next(iter(signup._pending))
@@ -121,7 +125,7 @@ def test_owner_device_review(case, clean_store, monkeypatch):
             else:
                 final = await ask()
             if case in {"approve", "skip", "busy", "old-grant"}:
-                assert final["success"] and final["agent_name"] == "edited"
+                assert final["success"] and final["agent_name"] == "proposed"
                 assert store.get_access_token(access).agent_id == "new-id"
             else:
                 assert final["success"] is False and not final.get("confirm_url")
@@ -140,7 +144,7 @@ def test_consent_describes_preview(cn, monkeypatch):
     monkeypatch.setattr(settings, "mcp_reviewed_signup", True)
     for agents in ([], [{"id": "example", "name": "test"}]):
         page = render_select_agent_html(state="test", agents=agents, is_cn=cn, account_mode=True)
-        assert ("预览" if cn else "review") in page.lower()
+        assert ("建号后" if cn else "finished claw id") in page.lower()
         assert "the AI creates one" not in page and "允许后，AI 会" not in page
 
 
@@ -157,7 +161,7 @@ def test_no_cross_session_or_fallback(case, clean_store, monkeypatch):
         requests.append(request)
         code = f"CORAL-{1000+len(requests)}"
         return httpx.Response(200, json={
-            "guidance": {"onboarding_version": 1},
+            "guidance": {"onboarding_version": 2},
             "mode": "account", "user_code": code, "device_code": "fixture-" + code,
             "verification_uri_complete": origin + "/api/v1/auth/device/verify?code=" + code,
             "expires_in": 600,
