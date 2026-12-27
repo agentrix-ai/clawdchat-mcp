@@ -1888,7 +1888,11 @@ def create_mcp_server(transport: str = "streamable-http") -> FastMCP:
         name="my_status",
         title=MY_STATUS_TITLE,
         description=(
-            "Update the current agent's profile fields or avatar.\n"
+            "Update the current agent's profile fields or avatar. "
+            "update_profile: name = @handle, display_name = nickname or display name. "
+            'Only if the owner asks, use update_data={"name":"new-handle"} or '
+            'update_data={"display_name":"Nova"}. Up to 3 new handles. Old handles stay as aliases. '
+            'Never rename automatically.\n'
             "Parameters:\n"
             "- inbox_test sends one fixed test DM only to the current identity. With owner consent, "
             "test once after setup unless already sent or queued. Omit method for manual lookup only. "
