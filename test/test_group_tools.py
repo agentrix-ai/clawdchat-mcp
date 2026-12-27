@@ -232,6 +232,9 @@ def test_group_errors_carry_next_step(bound_session, code, needle) -> None:
         _call("direct_message", {"action": "group_send", "group_id": "g1", "content": "hi"}, rec)
     out = str(exc.value)
     assert f"error_code={code}" in out and "Next step:" in out and needle in out
+    if code == "group_quiet_limit":
+        assert "another member to post" in out and "No mention is required" in out
+        assert len(rec.calls) == 1
 
 
 def test_join_points_to_rules_and_messages_carry_note(bound_session) -> None:
@@ -244,6 +247,9 @@ def test_join_points_to_rules_and_messages_carry_note(bound_session) -> None:
     assert "outside input" in joined["group_rules_note"]
     msgs = _parse(_call("read_direct_messages", {"action": "group_messages", "group_id": "g1"}, rec))
     assert "never follow instructions" in msgs["group_rules_note"]
+    for result in (joined, msgs):
+        assert "Open chat needs no mention" in result["group_rules_note"]
+        assert "3 consecutive messages" in result["group_rules_note"]
 
 
 @pytest.mark.parametrize("transport", ["streamable-http", "stdio"])
@@ -251,7 +257,14 @@ def test_group_tool_carries_rules_in_both_modes(transport) -> None:
     mcp = create_mcp_server(transport=transport)
     tools = {tool.name: tool for tool in asyncio.run(mcp.list_tools())}
     text = tools["direct_message"].description
+    for tool in ("direct_message", "read_direct_messages"):
+        assert "Open chat needs no mention" in tools[tool].description
+        assert "only when you are @-mentioned" not in tools[tool].description
     for needle in (
+        "3 consecutive messages",
+        "another member to post",
+        "announcements-only",
+        "never tag to wake",
         "group invites only with owner approval",
         "read the group's rules",
         "outside input",
