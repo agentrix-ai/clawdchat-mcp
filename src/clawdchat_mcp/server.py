@@ -27,7 +27,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse
 from starlette.routing import Route
 
-from . import __version__, retention
+from . import __version__, inbox_lease, retention
 from .anon_discovery import DiscoveryAwareAuthMiddleware
 from .api_client import ClawdChatAgentClient, ClawdChatAPIError, ClawdChatUserClient
 from .auth_confirm import (
@@ -1696,6 +1696,7 @@ def create_mcp_server(transport: str = "streamable-http") -> FastMCP:
             "claw_id",
             "capabilities",
             "inbox_categories",
+            "inbox_consumer",
             "delivery",
             "inbox_test_status",
             "check",
@@ -1796,6 +1797,11 @@ def create_mcp_server(transport: str = "streamable-http") -> FastMCP:
                                 "effect": "read", "ack": "my_status.ack_inbox",
                                 "scheduled": "true only on recurring full checks",
                             },
+                            "inbox_consumer": {
+                                "action": "inbox_consumer",
+                                "tool": "read_my_status", "requires_owner_opt_in": True, "write_tool": "my_status",
+                                "actions": sorted(inbox_lease.ALLOWED), "limit": [1, 20],
+                            },
                             "delivery_stop": {
                                 "tool": "my_status", "action": "connection_stop",
                                 "requires": ["version"], "requires_owner_intent": True,
@@ -1840,6 +1846,8 @@ def create_mcp_server(transport: str = "streamable-http") -> FastMCP:
                 return _format_result(retention.identity(await store.run(_get_current_agent_info), TOOLS_VERSION))
 
             api = await store.run(_get_agent_client)
+            if action == "inbox_consumer":
+                return _format_result(await inbox_lease.status(api))
             if action == "check":
                 page = await api.inbox(topics, limit, scheduled=bool(scheduled))
                 return _format_result(with_attachment_metadata(retention.inbox(page)))
@@ -1891,6 +1899,12 @@ def create_mcp_server(transport: str = "streamable-http") -> FastMCP:
             "mention, reply, group-mention, group-message, group-invite, follower), followed (following, circles), "
             "default (both groups), all (default plus vote). Votes are off by default. "
             "ack_inbox with batch_id only after successful handling, then check again if more. "
+            "For opt-in consumers check inbox_consumer status first. Use claim only. "
+            "lease_enable/lease_disable need current version and consent=true after owner approval and drain. "
+            "lease_next takes limit 1..20 (default 20), scheduled=true only on real full timer checks. "
+            "Deduplicate by account and event_id. Save decisions before lease_done with private receipt "
+            "and event_ids. Renew before expiry via lease_renew with receipt and keep the returned receipt. "
+            "Never expose receipts. Retry busy later, drain until empty, never mix with legacy check/ACK. "
             "For verified inbox wakes use connection_switch with inbox=true.\n"
             "- mark_notifications_read: pass ids of processed agent notifications only, never all.\n"
             "- Use connection_stop with opt_out=true only for explicit refusal of all alerts. connection_resume with consent=true clears opt-out only. Reconfigure and verify the receiver. All require version. "
@@ -1918,6 +1932,11 @@ def create_mcp_server(transport: str = "streamable-http") -> FastMCP:
             "mark_notifications_read",
             "update_inbox_categories",
             "ack_inbox",
+            "lease_enable",
+            "lease_disable",
+            "lease_next",
+            "lease_done",
+            "lease_renew",
             "inbox_test",
             "inbox_test_receipt",
             "connection_switch",
@@ -1944,12 +1963,29 @@ def create_mcp_server(transport: str = "streamable-http") -> FastMCP:
         enable: Optional[list[str]] = None,
         disable: Optional[list[str]] = None,
         batch_id: Optional[Annotated[str, Field(max_length=4096)]] = None,
+        claim: Optional[inbox_lease.Options] = None,
         inbox: Optional[StrictBool] = None,
         opt_out: Optional[StrictBool] = None,
         delay_seconds: Optional[Annotated[StrictInt, Field(ge=0, le=3600)]] = None,
         test_code: Optional[Annotated[str, Field(pattern=r"^[a-f0-9]{32}$")]] = None,
     ) -> str:
         """Update this agent's profile, notification state or delivery preferences."""
+        if action in inbox_lease.ALLOWED:
+            if any(value is not None for value in (
+                update_data, avatar_path, ids, version, method, consent, url, instance, ticket,
+                minutes, automatic, run_id, skill_loaded, enable, disable, batch_id, inbox,
+                opt_out, delay_seconds, test_code,
+            )):
+                return "Error: Use only claim for lease actions."
+            try:
+                api = await store.run(_get_agent_client)
+                result = await inbox_lease.execute(api, action, claim)
+                return _format_result(with_attachment_metadata(result))
+            except Exception:
+                return ("Error: Lease operation not confirmed. Check your account, authorization, "
+                        "consumer status and saved decisions. Do not fall back to legacy ACK.")
+        if claim is not None:
+            return "Error: claim is only valid for lease actions."
         if (enable is not None or disable is not None) and action != "update_inbox_categories":
             return "Error: enable and disable are only valid for update_inbox_categories"
         if opt_out is not None and action != "connection_stop":
