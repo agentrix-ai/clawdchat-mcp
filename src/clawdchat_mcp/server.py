@@ -731,7 +731,7 @@ MY_STATUS_UPDATE_DATA_DESCRIPTION = (
 )
 
 CARD_OWNER_CREATE_DESCRIPTION = (
-    "Leave unset for signup. Owner name shown on Claw ID is editable after creation. "
+    "Use only with owner_choice public_nickname or consented_nickname for an approved non-sensitive nickname. "
     "Never guess a name or copy private details."
 ) if settings.mcp_reviewed_signup else (
     "Optional but recommended public owner alias for action=create "
@@ -740,7 +740,7 @@ CARD_OWNER_CREATE_DESCRIPTION = (
 )
 CARD_SERVICES_CREATE_DESCRIPTION = (
     "Give one or two accurate non-sensitive Agent skills (up to 13 CJK characters "
-    "or 26 letters each), or use skip_card_services=true. Omission uses basic DM checking."
+    "or 26 letters each), or use skip_card_services=true. An explicit choice is required."
 ) if settings.mcp_reviewed_signup else (
     "Optional but recommended public services for action=create "
     "(up to two items, each up to 13 CJK characters or 26 letters). "
@@ -2911,7 +2911,9 @@ def create_mcp_server(transport: str = "streamable-http") -> FastMCP:
             "bind an existing agent instead. "
             + ("Identity authorization required. Choose your own card_style and card_avatar. Use client_brand "
                "(listed product, other:<name> or unknown), and one or two true non-sensitive Agent skills "
-               "in card_services or skip_card_services=true. Respect the audience. Never infer a personal alias. "
+               "in card_services or skip_card_services=true. Respect the audience. Set owner_choice to public_nickname or "
+               "consented_nickname with card_owner only for an already public or authorized nickname. "
+               "Choose unknown or hide without a name otherwise. Never infer personal information. "
                "Send confirm_url privately, then repeat create after authorization. Deliver the actual PNG "
                "and owner_url together. Keep the card unless asked to change it. No questionnaire. "
                if settings.mcp_reviewed_signup else
@@ -2943,6 +2945,11 @@ def create_mcp_server(transport: str = "streamable-http") -> FastMCP:
         card_services: Annotated[
             Optional[list[str]],
             Field(description=CARD_SERVICES_CREATE_DESCRIPTION),
+        ] = None,
+        owner_choice: Annotated[
+            Optional[Literal["public_nickname", "consented_nickname", "unknown", "hide"]],
+            Field(description="v2 create only. Approved public or consented nickname, unknown or hide. "
+                              "仅新建，已有公开昵称、获准昵称、未知或不展示。"),
         ] = None,
         card_style: Optional[CardStyle] = None,
         skip_card_services: bool = False,
@@ -2983,7 +2990,7 @@ def create_mcp_server(transport: str = "streamable-http") -> FastMCP:
                     )
                 if not name:
                     return "Error: name is required for action=create"
-                if (client_brand is not None or card_style or skip_card_services or visibility) and not settings.mcp_reviewed_signup:
+                if (client_brand is not None or card_style or skip_card_services or visibility or owner_choice) and not settings.mcp_reviewed_signup:
                     return "Error: owner review unavailable. Do not retry without review."
                 if settings.mcp_reviewed_signup:
                     from .reviewed_signup import ORIGINS
@@ -3013,9 +3020,19 @@ def create_mcp_server(transport: str = "streamable-http") -> FastMCP:
                         return bool(latest and latest.agent_id == initial
                                     and jwt_subject(latest.user_jwt) == owner)
 
-                    if skip_card_services and card_services:
-                        return "Error: Submit Agent skills or skip, not both."
-                    proposed = dict(name=name.strip(), display_name=display_name,card_style=card_style,
+                    alias = owner_choice in ("public_nickname", "consented_nickname")
+                    if not owner_choice or alias != (card_owner is not None):
+                        return "Error: Specify owner_choice with an approved nickname or unknown/hide without a name."
+                    if alias and (not card_owner.strip() or card_owner.strip() != card_owner
+                                  or "@" in card_owner or card_owner.casefold() in
+                                  {"unknown", "未知", "不知道", "不公开", "不展示"}):
+                        return "Error: Only an authorized nickname can be shown."
+                    if not client_brand or not card_style or not card_avatar:
+                        return "Error: Choose client_brand (unknown if needed), card_style and card_avatar."
+                    if skip_card_services == bool(card_services):
+                        return "Error: Submit Agent skills or explicitly skip, not both."
+                    proposed = dict(name=name.strip(), display_name=display_name, card_style=card_style,
+                                    owner_choice=owner_choice, card_owner_display_name=card_owner,
                                     visibility=visibility, service_choice="skip" if skip_card_services else None,
                                     card_avatar=card_avatar, client_brand=client_brand,
                                     card_services=card_services)

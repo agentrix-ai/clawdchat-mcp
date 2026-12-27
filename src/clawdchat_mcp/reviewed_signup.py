@@ -117,7 +117,13 @@ async def reviewed_create(*, origin, token, owner, agent_id, suggestions, still_
             if (grant.get("scope") != "agent_setup" or choice.get("type") != "new"
                     or not _matches(setup, owner) or not isinstance(body, dict)
                     or body.get("name") != suggestions["name"].lower() or not body.get("client_brand")
-                    or body.get("card_owner") or body.get("card_owner_display_name")
+                    or body.get("owner_choice") != suggestions["owner_choice"]
+                    or body.get("card_owner") != suggestions.get("card_owner_display_name")
+                    or "card_owner_display_name" in body
+                    or body.get("card_style") != suggestions["card_style"]
+                    or body.get("card_avatar") != suggestions["card_avatar"]
+                    or body.get("card_services") != [v.strip() for v in suggestions.get("card_services", [])]
+                    or (suggestions.get("visibility") and body.get("visibility") != suggestions["visibility"])
                     or body.get("description") or not body.get("card_style") or not body.get("card_avatar")
                     or body.get("visibility") not in ("private", "public", "unlisted")
                     or not isinstance(body.get("card_services"), list)

@@ -17,7 +17,7 @@ from test_p0_auth_confirm import _tool_payload
 
 @pytest.mark.parametrize("case", [
     "approve", "skip", "other-owner", "existing", "cancel", "old-api", "expired",
-    "bad-link", "no-review", "changed-session", "busy", "lost-response", "old-grant", "redirect", "owner-smuggled", "changed-defaults",
+    "bad-link", "no-review", "wrong-choice", "wrong-alias", "changed-session", "busy", "lost-response", "old-grant", "redirect", "owner-smuggled", "changed-defaults",
 ])
 def test_owner_device_review(case, clean_store, monkeypatch):
     monkeypatch.setattr(settings, "mcp_reviewed_signup", True)
@@ -28,6 +28,19 @@ def test_owner_device_review(case, clean_store, monkeypatch):
     submitted = []
     approved = {"name": "proposed", "card_style":"event", "card_avatar":"artist", "visibility": "private", "client_brand": "unknown",
                 "card_services": [] if case == "skip" else ["Edit articles"]}
+    proposed = {"name": "proposed", "client_brand": "unknown", "card_style": "event",
+                "card_avatar": "artist", "visibility": "private",
+                "owner_choice": "hide" if case == "skip" else "public_nickname"}
+    approved["owner_choice"] = proposed["owner_choice"]
+    if case == "skip":
+        proposed["service_choice"] = "skip"
+    else:
+        approved["card_owner"] = proposed["card_owner_display_name"] = "PublicAlias"
+        proposed["card_services"] = ["Edit articles"]
+    if case == "wrong-choice":
+        approved["owner_choice"] = "unknown"
+    if case == "wrong-alias":
+        approved["card_owner"] = "Reviewed"
     if case == "owner-smuggled":
         approved["card_owner_display_name"] = "Reviewed"
     claims = {"sub": "user-2" if case == "other-owner" else "user-1",
@@ -45,8 +58,7 @@ def test_owner_device_review(case, clean_store, monkeypatch):
         data = json.loads(req.content)
         if req.url.path.endswith("/device/code"):
             assert data == {"mode": "account", "onboarding_version": 2,
-                            "suggestions": {"name": "proposed", "client_brand": "ChatGPT",
-                                            "card_services": ["Proposed"]}}
+                            "suggestions": proposed}
             assert "authorization" not in req.headers
             return httpx.Response(200, json={
                 "guidance": {} if case == "no-review" else {"onboarding_version": 2},
@@ -87,10 +99,15 @@ def test_owner_device_review(case, clean_store, monkeypatch):
 
         async def ask(*, changed=False):
             with _as(access, client_id):
-                result = _tool_payload(await mcp.call_tool("switch_agent", {
-                    "action": "create", "name": "proposed", "client_brand": "ChatGPT",
-                    "card_owner": "NeverPrefill", "description": "PrivateBio",
-                    "card_services": ["Changed" if changed else "Proposed"]}))
+                args = dict(proposed, action="create", description="PrivateBio")
+                if case == "skip":
+                    args.pop("service_choice")
+                    args["skip_card_services"] = True
+                else:
+                    args["card_owner"] = args.pop("card_owner_display_name")
+                if changed:
+                    args["owner_choice"] = "consented_nickname"
+                result = _tool_payload(await mcp.call_tool("switch_agent", args))
             for marker in ("secret-new", setup, "server-only", "sensitive-error",
                            "NeverPrefill", "PrivateBio", "example.invalid", "Reviewed"):
                 assert marker not in json.dumps(result)
@@ -99,6 +116,14 @@ def test_owner_device_review(case, clean_store, monkeypatch):
         cls = httpx.AsyncClient
         with patch.object(signup.httpx, "AsyncClient",
                           lambda **kw: cls(transport=httpx.MockTransport(site), **kw)):
+            with _as(access, client_id):
+                base = dict(action="create", name="proposed", client_brand="unknown", card_style="event",
+                            card_avatar="artist", skip_card_services=True)
+                for bad in ({}, {"owner_choice":"hide","card_owner":"private"},
+                            {"owner_choice":"public_nickname"}, {"owner_choice":"unknown","card_owner":"unknown"},
+                            {"owner_choice":"unknown","skip_card_services":False}):
+                    err = await mcp.call_tool("switch_agent", {**base, **bad})
+                    assert "Error:" in str(err) and not signup._pending and not submitted
             first = await ask()
             if case in {"bad-link", "no-review"}:
                 assert first["success"] is False and not first.get("confirm_url")
@@ -174,7 +199,9 @@ def test_no_cross_session_or_fallback(case, clean_store, monkeypatch):
              patch("clawdchat_mcp.server.quota_is_full", return_value=case == "quota"), \
              _as(access, client_id):
             reply = _tool_payload(await mcp.call_tool(
-                "switch_agent", {"action": "create", "name": "proposed"}))
+                "switch_agent", {"action": "create", "name": "proposed", "owner_choice": "unknown",
+                                 "client_brand": "unknown", "card_style": "event", "card_avatar": "scout",
+                                 "skip_card_services": True}))
             if case != "two-sessions":
                 assert "confirm_url" not in reply
             else:
