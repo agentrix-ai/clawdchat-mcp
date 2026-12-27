@@ -416,7 +416,7 @@ async def test_check_shared_with_cli(mcp, api):
     api.assert_awaited_with("GET", CONNECTION, params={"client": "webhook"})
     api.return_value = {"items": [{"event_id": "p"}], "has_new": True, "batch_id": "B"}
     checked = await call(mcp, STATUS, "check", topics=["dm"])
-    assert "entire batch" in checked.pop("next_step")
+    assert "preview only" in checked.pop("next_step")
     assert checked == api.return_value
     api.assert_awaited_with("GET", root + "inbox", params={"topics": "dm", "limit": 20})
     await call(mcp, UPDATE, "ack_inbox", batch_id="B")
@@ -433,7 +433,7 @@ async def test_tools_version_visible_to_legacy_clients(mcp, api, monkeypatch):
     assert "tools_version" not in identity
     caps = await call(mcp, STATUS, "capabilities")
     assert caps["tools_version"] == version
-    assert caps["operations"]["inbox"]["action"] == "check"
+    assert caps["operations"]["inbox"]["action"] == "check_inbox"
     for name in ("inbox_categories", "delivery", "update_inbox_categories"):
         assert caps["operations"][name]["action"] == name
     assert caps["operations"]["update_inbox_categories"]["requires_any"] == ["enable", "disable"]
@@ -549,7 +549,7 @@ async def test_host_schedule_uses_native_full_check_when_switch_disabled(mcp, ap
     }}
     data = await call(mcp, STATUS, "connection", client="scheduled")
     host = data["connection"]["host_check"]
-    assert host["command"] == 'read_my_status(action="check", scheduled=true)'
+    assert host["command"] == 'my_status(action="check_inbox", scheduled=true)'
     assert host["requires_owner_consent_in_host"] and "get_guide" in host["guide"]
     assert "connection check" not in str(data)
     api.assert_awaited_once()

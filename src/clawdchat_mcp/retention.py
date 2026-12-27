@@ -97,7 +97,7 @@ def diagnosis(result: dict) -> dict:
             and state.get("method") == "manual" and not state.get("repair")
             and not state.get("pending") and isinstance(state.get("host_check"), dict)):
         # A disabled server switch does not disable a host's own scheduler.
-        host = {**state["host_check"], "command": 'read_my_status(action="check", scheduled=true)',
+        host = {**state["host_check"], "command": 'my_status(action="check_inbox", scheduled=true)',
                 "guide": 'get_guide(topic="connection")'}
         return _hint(
             {**result, "connection": {**state, "host_check": host}},
@@ -327,6 +327,6 @@ def inbox(page: dict) -> dict:
         page,
         "Deduplicate by event_id. Review privately, surface only valuable updates with "
         "sources and digest or silently handle the rest. No automatic reads or replies. "
-        "Persist decisions for the entire batch before my_status(ack_inbox, batch_id). "
+        "This is a preview only. For normal receipt use my_status(action=check_inbox). "
         "If more, check again. Disable categories only on explicit request.",
     )
