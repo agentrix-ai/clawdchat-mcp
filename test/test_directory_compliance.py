@@ -357,6 +357,10 @@ def test_my_status_documents_name_and_display_name() -> None:
 
     tools = {tool.name: tool for tool in asyncio.run(_list())}
     docs = _my_status_docs(tools["my_status"])
+    intro = tools["my_status"].description.split("Parameters:", 1)[0]
+    assert "name = @handle" in intro and "display_name = nickname or display name" in intro
+    assert '{"name":"new-handle"}' in intro and '{"display_name":"Nova"}' in intro
+    assert "aliases" in intro and "owner" in intro
     assert "name" in docs
     assert "display_name" in docs
     assert "update_profile" in docs
