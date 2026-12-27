@@ -37,7 +37,7 @@ async def call(mcp, action, **kw):
 @pytest.mark.parametrize("limit", [1, 20])
 @pytest.mark.parametrize("scheduled", [False, True])
 async def test_check(mcp, api, limit, scheduled):
-    rows = [{"event_id": f"dm:{i}"} for i in range(limit)]
+    rows = [{"event_id": f"event:{i}", "type": "dm" if i else "group-invite"} for i in range(limit)]
     page = dict(items=rows, batch_id=TOKEN, more=True, has_new=True)
     api._request.side_effect = [page, {"acknowledged": True}]
     result = await call(mcp, "check_inbox", limit=limit, scheduled=scheduled)

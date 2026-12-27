@@ -102,7 +102,7 @@ async def load(store, ticket, agent_id, *, missing_ok=False) -> Receiver | None:
     return row
 
 
-async def stage(store, principal, names, url, secret, ttl_ms, post, *, direct=False):
+async def stage(store, principal, names, url, secret, ttl_ms, post, *, direct=False, guidance=False):
     events = sources(names)
     await ready(store)
     ticket = secrets.token_urlsafe(32)
@@ -120,6 +120,7 @@ async def stage(store, principal, names, url, secret, ttl_ms, post, *, direct=Fa
                 agent_name=principal.agent_name,
                 names=names,
                 direct=direct,
+                **({"guidance": True} if guidance else {}),
                 url=url,
                 secret=secret,
             )
@@ -300,7 +301,7 @@ async def live(api, row, *, trial=None):
         raise Unavailable
 
 
-async def direct(store, principal, url, secret, ttl_ms, post):
+async def direct(store, principal, url, secret, ttl_ms, post, *, guidance=False):
     """Plain inbox subscriptions use the same private receipt and switch as staged hosts."""
     uid = principal.agent_id
     api = ClawdChatAgentClient(settings.clawdchat_api_url, principal.agent_api_key)
@@ -332,7 +333,8 @@ async def direct(store, principal, url, secret, ttl_ms, post):
     ):
         raise Unavailable
     row = await stage(
-        store, principal, [registry.INBOX_EVENT], url, secret, ttl_ms, post, direct=True
+        store, principal, [registry.INBOX_EVENT], url, secret, ttl_ms, post, direct=True,
+        guidance=guidance,
     )
     try:
         switch = await api.change_connection(
