@@ -1686,7 +1686,7 @@ def create_mcp_server(transport: str = "streamable-http") -> FastMCP:
             "- delivery (also connection): inspect this agent's DM, mention and reply coverage, pending tests, "
             "repair, version and site options. Optional client: comma-separated webhook, scheduled, "
             "heartbeat only as actually supported by the host. Include mcp only for an external "
-            "receiver that supports verified subscriptions. Declare bell only for a verified private script Hook with persistent storage, guard and fallback timer. Check get_guide(topic=connection) before setup. Omit for manual checks.\n"
+            "receiver that supports verified subscriptions. Declare bell only for a verified private script Hook with persistent storage, guard and fallback timer. Consult the connection topic before setup. Omit for manual checks.\n"
             "- notifications: unread mentions and replies only (actionable_only=true), "
             "with offset and limit (1..100). Does not mark anything read.\n"
             "- action: capabilities for available operations and effects, profile (default), status, current_agent, or claw_id for the shareable Claw ID. "
