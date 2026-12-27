@@ -329,6 +329,12 @@ async def _handle(method, params, principal, store, post, update_me, test_receiv
         )
         if arguments:
             raise RpcError(INVALID_PARAMS, "Verified delivery requires full event coverage")
+        # Capability of a new receiver, never a filter or a change on renewal.
+        guidance = False
+        if subscribing and name == registry.INBOX_EVENT and "ticket" not in params:
+            guidance = params["delivery"].get("guidance", False)
+            if not isinstance(guidance, bool):
+                raise RpcError(INVALID_PARAMS, "Expected a boolean inbox guidance capability")
         try:
             if "ticket" in params:
                 if "additionalEvents" in params or "stage" in params:
@@ -354,6 +360,7 @@ async def _handle(method, params, principal, store, post, update_me, test_receiv
                     secret if subscribing else None,
                     grant_ttl_ms(params),
                     post,
+                    guidance=guidance,
                 )
             else:
                 extra = params.get("additionalEvents", [])
@@ -367,7 +374,8 @@ async def _handle(method, params, principal, store, post, update_me, test_receiv
                 if not all(isinstance(n, str) for n in names) or len(names) != len(set(names)):
                     raise RpcError(INVALID_PARAMS, "Invalid additional events")
                 row = await verified.stage(
-                    store, principal, names, url, secret, grant_ttl_ms(params), post
+                    store, principal, names, url, secret, grant_ttl_ms(params), post,
+                    guidance=guidance,
                 )
         except VerificationError as exc:
             raise RpcError(

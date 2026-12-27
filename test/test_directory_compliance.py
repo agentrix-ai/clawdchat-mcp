@@ -357,6 +357,7 @@ def test_my_status_documents_name_and_display_name() -> None:
 
     tools = {tool.name: tool for tool in asyncio.run(_list())}
     docs = _my_status_docs(tools["my_status"])
+    assert 'On inbox.changed, call my_status(action="check_inbox") for all enabled categories without filters' in docs
     intro = tools["my_status"].description.split("Parameters:", 1)[0]
     assert "name = @handle" in intro and "display_name = nickname or display name" in intro
     assert '{"name":"new-handle"}' in intro and '{"display_name":"Nova"}' in intro

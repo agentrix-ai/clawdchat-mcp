@@ -631,6 +631,7 @@ async def test_unified_verified_only(site, monkeypatch):
     assert await site.consume(entry) == "delivered"
     assert await site.consume(entry) == "duplicate"
     assert len(site.callbacks) == 1
+    assert site.callbacks[0]["data"] == {"agent": "agent"}
     assert site.callbacks[0]["name"] == wake and "private" not in str(site.callbacks)
     assert await site.consume(site.entry(DM, event_id="other")) == "filtered"
 
@@ -813,3 +814,59 @@ async def test_direct_replaces_changed_callback_and_ignores_old_unsubscribe(dire
     )
     assert await site.consume(old_event) == "paused"
     assert await site.consume(site.entry(registry.INBOX_EVENT, event_id="new")) == "delivered"
+
+
+@pytest.mark.parametrize("accepts", [False, True])
+@pytest.mark.parametrize("staged", [False, True])
+async def test_optional_fixed_inbox_guidance(direct_site, accepts, staged):
+    import jsonschema
+
+    site = direct_site
+    wake = registry.INBOX_EVENT
+    body = params(wake, stage=staged)
+    body["delivery"]["guidance"] = accepts
+    result = await handle(SUBSCRIBE, body, site.agent, site.store, post=site.post)
+    if staged:
+        site.ticket = result["_meta"]["ticket"]
+        site.sid = result["id"]
+        assert await site.consume(site.probe()) == "acknowledged"
+        site.state["inbox"] = True
+    else:
+        # Refresh must not silently change the receiver's negotiated shape.
+        renewal = params(wake)
+        renewal["delivery"]["guidance"] = not accepts
+        renewed = await handle(SUBSCRIBE, renewal, site.agent, site.store, post=site.post)
+        assert renewed["id"] == result["id"]
+    assert all("guidance" not in p for p in site.callbacks)
+    site.callbacks.clear()
+    entry = site.entry(wake, event_id="wake_fixed", guidance="PRIVATE", sender="PRIVATE")
+    assert await site.consume(entry) == "delivered"
+    assert await site.consume(entry) == "duplicate"
+    (callback,) = site.callbacks
+    assert callback["eventId"] == "wake_fixed" and "PRIVATE" not in str(callback)
+    expected = {"agent": "agent"}
+    if accepts:
+        expected["guidance"] = 'Call my_status(action="check_inbox") for all enabled categories without filters.'
+    assert callback["data"] == expected
+    schema = registry.INBOX_SPEC.to_public()["payloadSchema"]
+    assert schema["additionalProperties"] is False
+    jsonschema.validate(expected, schema)
+    jsonschema.validate({"agent": "agent"}, schema)
+    # A host using the pinned, closed schema must still accept an unnegotiated wake.
+    old = {**schema, "properties": {"agent": {"type": "string"}}}
+    if accepts:
+        with pytest.raises(jsonschema.ValidationError):
+            jsonschema.validate(callback["data"], old)
+    else:
+        jsonschema.validate(callback["data"], old)
+    with pytest.raises(jsonschema.ValidationError):
+        jsonschema.validate({"agent": "agent", "guidance": "PRIVATE"}, schema)
+
+
+async def test_guidance_is_not_text_or_a_filter(direct_site):
+    site = direct_site
+    body = params(registry.INBOX_EVENT)
+    body["delivery"]["guidance"] = "PRIVATE"
+    with pytest.raises(RpcError):
+        await handle(SUBSCRIBE, body, site.agent, site.store, post=site.post)
+    assert not site.callbacks

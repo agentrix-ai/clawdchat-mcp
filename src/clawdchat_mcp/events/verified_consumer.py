@@ -95,7 +95,10 @@ async def _deliver(store, tokens, row, data, event, post, sleep):
         else next(name for name in data["names"] if source in registry.SPECS[name].source_types)
     )
     spec = registry.SPECS[name]
-    payload = spec.builder(event, agent_name=data["agent_name"], arguments={})
+    arguments = {}
+    if name == registry.INBOX_EVENT and data.get("guidance") is True:
+        arguments["guidance"] = True
+    payload = spec.builder(event, agent_name=data["agent_name"], arguments=arguments)
     sent = verified.fence(row.agent_id) + ":sent:" + event.event_id
 
     async def guarded(url, body, headers):

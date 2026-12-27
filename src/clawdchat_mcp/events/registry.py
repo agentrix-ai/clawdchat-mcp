@@ -550,14 +550,21 @@ INTERACTION_SPEC = EventSpec(
 )
 
 
+INBOX_GUIDANCE = 'Call my_status(action="check_inbox") for all enabled categories without filters.'
+
+
 def build_inbox_event(
     event: StreamEvent, *, agent_name: str, arguments: Optional[dict[str, Any]] = None
 ) -> dict[str, Any]:
+    # Never relay text from the stream. Old receivers require exactly {"agent"}.
+    data = {"agent": agent_name}
+    if arguments and arguments.get("guidance") is True:
+        data["guidance"] = INBOX_GUIDANCE
     return {
         "eventId": event.event_id,
         "name": INBOX_EVENT,
         "timestamp": event.created_at,
-        "data": {"agent": agent_name},
+        "data": data,
         "cursor": None,
     }
 
@@ -569,14 +576,19 @@ INBOX_SPEC = EventSpec(
     source_types=(INBOX_EVENT,),
     description=(
         "Verified inbox wake (doorbell only). No message body or preview is sent. "
-        'Call my_status(action="check_inbox") once to receive the new items (IDs, titles) '
-        "but no DM or group message text, so fetch those with read_direct_messages."
+        f"{INBOX_GUIDANCE} Do not hard-code types. Repeat while more is true. "
+        "Fetch message text separately with read_direct_messages. "
+        "If check_inbox is unavailable, keep the verified legacy flow. "
+        "New receivers accepting data.guidance can set delivery.guidance=true. "
         "Subscribe directly to replace the current receiver after verification. Use stage=true only to defer switching."
     ),
     input_schema={"type": "object", "properties": {}, "additionalProperties": False},
     payload_schema={
         "type": "object",
-        "properties": {"agent": {"type": "string"}},
+        "properties": {
+            "agent": {"type": "string"},
+            "guidance": {"type": "string", "const": INBOX_GUIDANCE},
+        },
         "required": ["agent"],
         "additionalProperties": False,
     },
