@@ -696,3 +696,16 @@ async def test_stdio_handle_refresh_is_bound_to_the_selected_id(mcp, api, monkey
     api.return_value = {"id": CID, "name": "new"}
     await call(mcp, STATUS, "profile")
     assert stdio_auth.agent_name == "new"
+
+
+async def test_script_host_delivery_discovery_never_switches(mcp, api):
+    state = {
+        "version": "0", "method": "manual", "delivery_status": "inactive",
+        "items": {k: {"confirmed": False} for k in ("dm", "mentions", "replies")},
+        "options": {"inbox": True, "enabled": True, "bell": True},
+        "recommended": "bell", "recommended_scope": "host_setup",
+    }
+    api.return_value = {"connection": state, "next_step": "Require owner and host approval"}
+    result = await call(mcp, STATUS, "delivery", client="bell,scheduled")
+    assert result["connection"] == state and "approval" in result["next_step"]
+    api.assert_awaited_once_with("GET", CONNECTION, params={"client": "bell,scheduled"})
