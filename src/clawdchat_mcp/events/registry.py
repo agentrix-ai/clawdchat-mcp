@@ -569,7 +569,7 @@ INBOX_SPEC = EventSpec(
     source_types=(INBOX_EVENT,),
     description=(
         "Verified inbox wake (doorbell only). No message body or preview is sent. "
-        'Immediately call read_my_status(action="check"); it lists the new items (IDs, titles) '
+        'Call my_status(action="check_inbox") once to receive the new items (IDs, titles) '
         "but no DM or group message text, so fetch those with read_direct_messages."
         "Subscribe directly to replace the current receiver after verification. Use stage=true only to defer switching."
     ),

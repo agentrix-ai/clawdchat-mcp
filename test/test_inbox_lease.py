@@ -36,72 +36,62 @@ async def call(mcp, action, **kw):
 
 @pytest.mark.parametrize("limit", [1, 20])
 @pytest.mark.parametrize("scheduled", [False, True])
-async def test_choice_and_partial_receipt(mcp, api, limit, scheduled):
+async def test_check(mcp, api, limit, scheduled):
     rows = [{"event_id": f"dm:{i}"} for i in range(limit)]
-    api._request.return_value = dict(items=rows, lease=TOKEN, more=True, lease_seconds=90)
-    result = await call(mcp, "lease_next", claim=dict(limit=limit, scheduled=scheduled))
-    api._request.assert_awaited_once_with("POST", ROOT + "/next", json=dict(limit=limit, scheduled=scheduled))
-    assert result["items"] == rows and result["more"]
-    api._request.return_value = dict(renewed=True, lease_seconds=90)
-    renewed = await call(mcp, "lease_renew", claim=dict(receipt=result["receipt"]))
-    api._request.assert_awaited_with("POST", ROOT + "/renew", json=dict(lease=TOKEN))
-    assert renewed["receipt"] != result["receipt"]
-    api._request.return_value = dict(acknowledged=True, released=True, remaining=limit-1)
-    done = await call(mcp, "lease_done", claim=dict(receipt=renewed["receipt"], event_ids=["dm:0"], release=True))
-    api._request.assert_awaited_with("POST", ROOT + "/done", json=dict(lease=TOKEN, event_ids=["dm:0"], release=True))
-    assert done["acknowledged"] and done["remaining"] == limit-1
+    page = dict(items=rows, batch_id=TOKEN, more=True, has_new=True)
+    api._request.side_effect = [page, {"acknowledged": True}]
+    result = await call(mcp, "check_inbox", limit=limit, scheduled=scheduled)
+    assert result == dict(items=rows, more=True, has_new=True)
+    params = {"limit": limit}
+    if scheduled:
+        params["scheduled"] = "true"
+    assert api._request.await_args_list[0].kwargs == {"params": params}
+    api._request.assert_awaited_with("POST", ROOT + "/ack", json={"batch_id": TOKEN})
 
 
-async def test_private_receipt_no_cross_account_or_site(mcp, api):
-    api._request.return_value = dict(items=[{"event_id": "a"}], lease=TOKEN, more=False, lease_seconds=90)
-    receipt = (await call(mcp, "lease_next"))["receipt"]
-    api._request.assert_awaited_once_with("POST", ROOT + "/next", json={"limit": 20, "scheduled": False})
-    api._request.reset_mock()
-    for site, key, token in [
-        ("other.invalid", "fixture-A", receipt),
-        ("example.invalid", "fixture-B", receipt),
-        ("example.invalid", "fixture-A", receipt[2:]),
-    ]:
-        api.base_url, api.api_key = "https://" + site, key
-        assert (await call(mcp, "lease_renew", claim=dict(receipt=token))).startswith("Error:")
+async def test_no_enrollment_or_private_actions(mcp, api):
+    for action in ["inbox_consumer", "lease_enable", "lease_disable", "lease_next", "lease_done", "lease_renew"]:
+        with pytest.raises(ToolError):
+            await call(mcp, action)
     api._request.assert_not_awaited()
 
 
-@pytest.mark.parametrize("action,claim", [
-    ("lease_next", {"event_ids": ["a"]}), ("lease_renew", {"scheduled": True}),
-    ("lease_done", {"limit": 1}), ("lease_enable", {"version": "0"}),
-    ("lease_disable", {"consent": True}), ("ack_inbox", {"scheduled": True}),
-])
-async def test_no_confused_commands(mcp, api, action, claim):
-    assert (await call(mcp, action, claim=claim)).startswith("Error:")
-    api._request.assert_not_awaited()
-
-
-@pytest.mark.parametrize("claim", [{"limit": 0}, {"limit": 21}, {"limit": True},
-                                   {"scheduled": "true"}, {"topics": ["dm"]}])
-async def test_invalid_arguments(mcp, api, claim):
+@pytest.mark.parametrize("kw", [dict(limit=0),dict(limit=21),dict(limit=True),dict(scheduled="true")])
+async def test_strict_check(mcp, api, kw):
     with pytest.raises(ToolError):
-        await call(mcp, "lease_next", claim=claim)
+        await call(mcp, "check_inbox", **kw)
     api._request.assert_not_awaited()
 
 
-async def test_opt_in_and_busy_empty(mcp, api):
-    api._request.return_value = dict(available=False, enabled=False)
-    assert await call(mcp, "inbox_consumer") == {"available": False}
-    api._request.assert_awaited_once_with("GET", ROOT + "/consumer")
-    for action, enabled in [("lease_enable", True), ("lease_disable", False)]:
-        api._request.return_value = {"enabled": enabled}
-        assert await call(mcp, action, claim=dict(version="0", consent=True)) == api._request.return_value
-        api._request.assert_awaited_with("POST", ROOT + "/consumer", json=dict(enabled=enabled, consent=True, version="0"))
-    for page in [dict(busy=True, retry_after=3), dict(empty=True, items=[])]:
-        api._request.return_value = page
-        assert await call(mcp, "lease_next") == page
-    api._request.side_effect = RuntimeError(TOKEN)
-    assert (await call(mcp, "lease_next")).startswith("Error:")
+async def test_empty_and_legacy(mcp, api):
+    page = {"has_new": False, "items": [], "more": False}
+    api._request.return_value = page
+    assert await call(mcp, "check_inbox") == page
+    api._request.assert_awaited_once_with("GET", ROOT, params={"limit": 20})
+    api._request.return_value = {"acknowledged": True}
+    assert await call(mcp, "ack_inbox", batch_id="old") == {"acknowledged": True}
 
 
-async def test_replayed_receipt(mcp, api):
-    api._request.return_value = dict(items=[{"event_id": "a"}], lease=TOKEN, more=False, lease_seconds=90)
-    receipt = (await call(mcp, "lease_next"))["receipt"]
-    api._request.return_value = dict(acknowledged=True, replayed=True)
-    assert await call(mcp, "lease_done", claim=dict(receipt=receipt, event_ids=["a"])) == api._request.return_value
+@pytest.mark.parametrize("failure", [RuntimeError(TOKEN), {}, dict(items=[{}], has_new=True, more=False, batch_id=TOKEN)])
+async def test_no_receipt_on_failure(mcp, api, failure):
+    api._request.side_effect = [failure]
+    assert (await call(mcp, "check_inbox")).startswith("Error:")
+    api._request.assert_awaited_once_with("GET", ROOT, params={"limit": 20})
+
+
+async def test_overlap(mcp, api):
+    import asyncio
+    done = False
+    async def mock(method, path, **kw):
+        nonlocal done
+        await asyncio.sleep(0)
+        if method == "POST":
+            assert not done
+            done = True
+            return dict(acknowledged=True)
+        if done:
+            return dict(items=[], has_new=False, more=False)
+        return dict(items=[{"event_id": "dm:one"}], has_new=True, more=False, batch_id=TOKEN)
+    api._request.side_effect = mock
+    results = await asyncio.gather(call(mcp, "check_inbox"), call(mcp, "check_inbox", scheduled=True))
+    assert sum(len(r["items"]) for r in results) == 1

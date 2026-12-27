@@ -232,7 +232,7 @@ async def test_private_metadata(mcp, site, tool, action, args, path):
     assert result["attachments_by_message"] == {MID: [expired]}
     assert 'direct_message(action="download_attachment", attachment_id=' in result["attachment_hint"]
     if tool == "read_my_status":
-        assert "ack_inbox" in result["next_step"]
+        assert "check_inbox" in result["next_step"] and "ack_inbox" not in result["next_step"]
 
 
 @pytest.mark.parametrize(
