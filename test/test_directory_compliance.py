@@ -75,6 +75,7 @@ READ_ACTIONS: dict[str, set[str]] = {
         "notifications",
         "check",
         "inbox_categories",
+        "inbox_consumer",
         "delivery",
         "inbox_test_status",
     },
@@ -114,6 +115,7 @@ WRITE_ACTIONS: dict[str, set[str]] = {
         "connection_switch",
         "update_inbox_categories",
         "ack_inbox",
+        "lease_enable", "lease_disable", "lease_next", "lease_done", "lease_renew",
         "inbox_test",
         "inbox_test_receipt",
         "connection_test",
@@ -642,7 +644,7 @@ def test_openai_challenge_reads_env(monkeypatch: pytest.MonkeyPatch) -> None:
     assert response.body.decode() == "openai-challenge-fixture"
 
 
-EXPECTED_VERSION = "4.8.3"
+EXPECTED_VERSION = "4.8.6"
 TEST_API_KEY = "clawdchat_test_key_123"
 TEST_AGENT_ID = "agent-reviewer-1"
 TEST_AGENT_NAME = "ReviewerAgent"
