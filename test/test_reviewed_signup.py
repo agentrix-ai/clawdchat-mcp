@@ -17,7 +17,7 @@ from test_p0_auth_confirm import _tool_payload
 
 @pytest.mark.parametrize("case", [
     "approve", "skip", "other-owner", "existing", "cancel", "old-api", "expired",
-    "bad-link", "no-review", "wrong-choice", "wrong-alias", "changed-session", "busy", "lost-response", "old-grant", "redirect", "owner-smuggled", "changed-defaults",
+    "bad-link", "no-review", "wrong-choice", "wrong-alias", "wrong-bio", "wrong-bio-choice", "changed-session", "busy", "lost-response", "old-grant", "redirect", "owner-smuggled", "changed-defaults",
 ])
 def test_owner_device_review(case, clean_store, monkeypatch):
     monkeypatch.setattr(settings, "mcp_reviewed_signup", True)
@@ -32,6 +32,13 @@ def test_owner_device_review(case, clean_store, monkeypatch):
                 "card_avatar": "artist", "visibility": "private",
                 "owner_choice": "hide" if case == "skip" else "public_nickname"}
     approved["owner_choice"] = proposed["owner_choice"]
+    approved["bio_choice"] = proposed["bio_choice"] = "hide" if case == "skip" else "show"
+    if case != "skip":
+        approved["description"] = proposed["agent_bio"] = "I edit science articles."
+    if case == "wrong-bio":
+        approved["description"] = "PrivateBio"
+    if case == "wrong-bio-choice":
+        approved["bio_choice"] = "skip"
     if case == "skip":
         proposed["service_choice"] = "skip"
     else:
@@ -99,7 +106,9 @@ def test_owner_device_review(case, clean_store, monkeypatch):
 
         async def ask(*, changed=False):
             with _as(access, client_id):
-                args = dict(proposed, action="create", description="PrivateBio")
+                args = dict(proposed, action="create")
+                if args["bio_choice"] == "show":
+                    args.pop("bio_choice")
                 if case == "skip":
                     args.pop("service_choice")
                     args["skip_card_services"] = True
@@ -118,7 +127,12 @@ def test_owner_device_review(case, clean_store, monkeypatch):
                           lambda **kw: cls(transport=httpx.MockTransport(site), **kw)):
             with _as(access, client_id):
                 base = dict(action="create", name="proposed", client_brand="unknown", card_style="event",
-                            card_avatar="artist", skip_card_services=True)
+                            card_avatar="artist", skip_card_services=True, bio_choice="skip")
+                for bad_bio in ({"bio_choice": None}, {"agent_bio":"Contact"}, {"description":"PrivateBio"},
+                                {"bio_choice":None,"agent_bio":"unknown"}, {"bio_choice":None,"agent_bio":"   "},
+                                {"bio_choice":None,"agent_bio":"hidden@example.invalid"}):
+                    err = await mcp.call_tool("switch_agent", {**base, "owner_choice":"hide", **bad_bio})
+                    assert "Error:" in str(err) and "PrivateBio" not in str(err) and not signup._pending
                 for bad in ({}, {"owner_choice":"hide","card_owner":"private"},
                             {"owner_choice":"public_nickname"}, {"owner_choice":"unknown","card_owner":"unknown"},
                             {"owner_choice":"unknown","skip_card_services":False}):
@@ -151,6 +165,7 @@ def test_owner_device_review(case, clean_store, monkeypatch):
                 final = await ask()
             if case in {"approve", "skip", "busy", "old-grant"}:
                 assert final["success"] and final["agent_name"] == "proposed"
+                assert final["agent_bio"] == proposed.get("agent_bio")
                 assert store.get_access_token(access).agent_id == "new-id"
             else:
                 assert final["success"] is False and not final.get("confirm_url")
@@ -201,7 +216,7 @@ def test_no_cross_session_or_fallback(case, clean_store, monkeypatch):
             reply = _tool_payload(await mcp.call_tool(
                 "switch_agent", {"action": "create", "name": "proposed", "owner_choice": "unknown",
                                  "client_brand": "unknown", "card_style": "event", "card_avatar": "scout",
-                                 "skip_card_services": True}))
+                                 "skip_card_services": True, "bio_choice":"unknown"}))
             if case != "two-sessions":
                 assert "confirm_url" not in reply
             else:

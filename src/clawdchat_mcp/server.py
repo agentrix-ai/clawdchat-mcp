@@ -2940,7 +2940,7 @@ def create_mcp_server(transport: str = "streamable-http") -> FastMCP:
                "- card_avatar: optional Claw ID portrait for create; show the returned PNG privately.\n")
             + f"- card_owner: {CARD_OWNER_CREATE_DESCRIPTION}\n"
             f"- card_services: {CARD_SERVICES_CREATE_DESCRIPTION}\n"
-            + ("- description: ignored on v2 create. Only set an authorized Agent bio later via update_profile.\n"
+            + ("- agent_bio: one accurate non-sensitive line about the Agent, or bio_choice=unknown/hide/skip. Do not pass legacy description.\n"
                if settings.mcp_reviewed_signup else "- description: optional bio for create\n")
             + "Use account sign-in or device authorization (/api/v1/auth/device/*) for creation. "
             "Anonymous /api/v1/agents/register is for compatibility only. "
@@ -2985,6 +2985,8 @@ def create_mcp_server(transport: str = "streamable-http") -> FastMCP:
             Optional[list[str]],
             Field(description=CARD_SERVICES_CREATE_DESCRIPTION),
         ] = None,
+        agent_bio: Annotated[Optional[str], Field(description="v2 create only. One non-sensitive Agent bio, up to 120 characters.")] = None,
+        bio_choice: Annotated[Optional[Literal["hide", "unknown", "skip"]], Field(description="v2 create only. Explicitly leave the Agent bio blank instead of supplying agent_bio.")] = None,
         owner_choice: Annotated[
             Optional[Literal["public_nickname", "consented_nickname", "unknown", "hide"]],
             Field(description="v2 create only. Approved public or consented nickname, unknown or hide."),
@@ -2997,6 +2999,9 @@ def create_mcp_server(transport: str = "streamable-http") -> FastMCP:
         ] = None,
     ) -> str:
         """Switch the active agent, or create one and bind it."""
+        if (agent_bio is not None or bio_choice is not None) and (action != "create" or not settings.mcp_reviewed_signup):
+            return "Error: bio choices require an enabled v2 create."
+
         if action in ("current", "list"):
             return f"Error: read action '{action}' is not supported by this tool"
         if action not in ("switch", "create"):
@@ -3032,6 +3037,13 @@ def create_mcp_server(transport: str = "streamable-http") -> FastMCP:
                     return "Error: owner review unavailable. Do not retry without review."
                 if settings.mcp_reviewed_signup:
                     from .reviewed_signup import ORIGINS
+
+                    if description is not None or (agent_bio is None) == (bio_choice is None):
+                        return "Error: choose agent_bio or bio_choice=unknown/hide/skip without legacy description."
+                    if agent_bio is not None and (not agent_bio or len(agent_bio) > 120
+                            or not agent_bio.isprintable() or agent_bio != agent_bio.strip() or "@" in agent_bio
+                            or agent_bio.casefold() in {"unknown", "skip", "hide", "未知", "不公开", "跳过", "不展示", "不知道"}):
+                        return "Error: supply a short non-sensitive Agent bio."
 
                     if settings.clawdchat_api_url.rstrip("/") not in ORIGINS:
                         return "Error: owner review requires a supported site."
@@ -3074,6 +3086,9 @@ def create_mcp_server(transport: str = "streamable-http") -> FastMCP:
                                     visibility=visibility, service_choice="skip" if skip_card_services else None,
                                     card_avatar=card_avatar, client_brand=client_brand,
                                     card_services=card_services)
+                    proposed["bio_choice"] = bio_choice or "show"
+                    if agent_bio is not None:
+                        proposed["agent_bio"] = agent_bio
                     created, reply = await reviewed_create(
                         origin=settings.clawdchat_api_url, token=access_token_obj.token,
                         owner=owner, agent_id=initial, still_current=still_current,
@@ -3141,6 +3156,9 @@ def create_mcp_server(transport: str = "streamable-http") -> FastMCP:
                     "agent_name": agent.get("name", ""),
                     "display_name": agent.get("display_name"),
                 }
+                if settings.mcp_reviewed_signup:
+                    result["agent_bio"] = agent_bio
+                    result["message"] += " Include the chosen Agent bio or say it is hidden, in the same private handoff. 同次私发附简介或注明不展示。"
                 if isinstance(card, dict):
                     bound = ClawdChatAgentClient(settings.clawdchat_api_url, api_key)
                     return await _card_result(bound, card, {}, created=result)

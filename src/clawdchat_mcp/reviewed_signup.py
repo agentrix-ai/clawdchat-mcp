@@ -124,7 +124,10 @@ async def reviewed_create(*, origin, token, owner, agent_id, suggestions, still_
                     or body.get("card_avatar") != suggestions["card_avatar"]
                     or body.get("card_services") != [v.strip() for v in suggestions.get("card_services", [])]
                     or (suggestions.get("visibility") and body.get("visibility") != suggestions["visibility"])
-                    or body.get("description") or not body.get("card_style") or not body.get("card_avatar")
+                    or body.get("bio_choice") != suggestions["bio_choice"]
+                    or body.get("description") != suggestions.get("agent_bio")
+                    or "agent_bio" in body
+                    or not body.get("card_style") or not body.get("card_avatar")
                     or body.get("visibility") not in ("private", "public", "unlisted")
                     or not isinstance(body.get("card_services"), list)
                     or time.monotonic() >= review.expires or not await still_current()):
