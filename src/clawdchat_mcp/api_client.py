@@ -734,9 +734,9 @@ class ClawdChatAgentClient:
         if not client:
             return await self._request("GET", CONNECTION)
         methods = [name.strip() for name in client.split(",")]
-        if len(client) > 128 or not set(methods) <= {"webhook", "scheduled", "heartbeat", "mcp"}:
+        if len(client) > 128 or not set(methods) <= {"webhook", "scheduled", "heartbeat", "mcp", "bell"}:
             raise ValueError(
-                "Declare only supported webhook, scheduled, heartbeat or staged mcp clients"
+                "Declare only supported webhook, scheduled, heartbeat, bell or staged mcp clients"
             )
         return await self._request("GET", CONNECTION, params={"client": ",".join(methods)})
 
