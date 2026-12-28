@@ -4,47 +4,16 @@ import json
 from typing import Any
 
 from mcp.server.auth.handlers.authorize import AuthorizationHandler
-from mcp.server.auth.handlers.token import TokenHandler
-from mcp.server.auth.middleware.client_auth import ClientAuthenticator
 from mcp.server.auth.provider import OAuthAuthorizationServerProvider
-from mcp.server.auth.routes import AUTHORIZATION_PATH, TOKEN_PATH
-from mcp.server.streamable_http import MCP_PROTOCOL_VERSION_HEADER
+from mcp.server.auth.routes import AUTHORIZATION_PATH
 from mcp.server.transport_security import DEFAULT_MAX_REQUEST_BODY_SIZE, RequestBodyLimitMiddleware
 from starlette.middleware import Middleware
-from starlette.middleware.cors import CORSMiddleware
 from starlette.requests import Request
-from starlette.responses import HTMLResponse, JSONResponse, Response
-from starlette.routing import Route, request_response
+from starlette.responses import HTMLResponse, Response
+from starlette.routing import Route
 
 from .auth_provider import LoginSiteCopy, is_cn_site, jinja_env
-from .config import settings
 from .discovery import mcp_resource_url
-
-
-async def _invalid_target(request: Request) -> Response | None:
-    # The SDK parses resource but does not pass the requested target to exchange_*.
-    targets = request.query_params.getlist("resource")
-    if request.method == "POST":
-        targets += (await request.form()).getlist("resource")
-    if targets and targets != [settings.mcp_endpoint]:
-        return JSONResponse({"error": "invalid_target"}, 400, headers={"Cache-Control": "no-store"})
-    return None
-
-
-def make_token_route(provider: OAuthAuthorizationServerProvider) -> Route:
-    handler = TokenHandler(provider, ClientAuthenticator(provider))
-
-    async def token(request: Request) -> Response:
-        return await _invalid_target(request) or await handler.handle(request)
-
-    # Preserve SDK body limit, client authentication, PKCE and CORS order.
-    app = RequestBodyLimitMiddleware(request_response(token), DEFAULT_MAX_REQUEST_BODY_SIZE)
-    return Route(
-        TOKEN_PATH,
-        endpoint=CORSMiddleware(app, allow_origins=["*"], allow_methods=["POST", "OPTIONS"],
-                                allow_headers=[MCP_PROTOCOL_VERSION_HEADER]),
-        methods=["POST", "OPTIONS"],
-    )
 
 
 def _accepts_html(request: Request) -> bool:
@@ -61,9 +30,6 @@ def make_authorize_route(provider: OAuthAuthorizationServerProvider[Any, Any, An
     handler = AuthorizationHandler(provider)
 
     async def authorize(request: Request) -> Response:
-        error = await _invalid_target(request)
-        if error:
-            return error
         response = await handler.handle(request)
         if (
             response.status_code != 400

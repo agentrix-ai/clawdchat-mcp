@@ -188,11 +188,7 @@ class MainSite:
             put(kind, body)
         else:
             assert path == "tokens/" + kind + "/lookup"
-        row = self.rows.get((site, kind, body["token_hash"]))
-        if row and kind == "refresh":
-            peer = self.rows.get((site, "access", row.get("paired_access_token_hash")))
-            return reply(dict(row, resource=peer.get("resource") if peer else None))
-        return reply(row)
+        return reply(self.rows.get((site, kind, body["token_hash"])))
 
 
 def remote(config, handler):
@@ -313,8 +309,7 @@ def test_legacy_ciphertext_and_missing_key(config, tmp_path, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_atomic_provider_exchange_and_replay(config, monkeypatch):
-    monkeypatch.setattr("clawdchat_mcp.auth_provider.settings.mcp_server_url", config.mcp_server_url)
+async def test_atomic_provider_exchange_and_replay(config):
     site = MainSite()
     store = remote(config, site)
     provider = ClawdChatOAuthProvider(store)
@@ -332,11 +327,11 @@ async def test_atomic_provider_exchange_and_replay(config, monkeypatch):
             "id",
             "name",
             JWT,
-            resource=config.mcp_endpoint,
+            resource="urn:mcp",
         )
     )
     issued = await provider.exchange_authorization_code(client, SimpleNamespace(code="code"))
-    assert (await provider.load_access_token(issued.access_token)).resource == config.mcp_endpoint
+    assert (await provider.load_access_token(issued.access_token)).resource == "urn:mcp"
     refresh = await provider.load_refresh_token(client, issued.refresh_token)
     site.conflict = True
     with pytest.raises(TokenError) as error:
@@ -346,7 +341,7 @@ async def test_atomic_provider_exchange_and_replay(config, monkeypatch):
     site.conflict = False
     new = await provider.exchange_refresh_token(client, refresh, [])
     assert not await provider.load_access_token(issued.access_token)
-    assert (await provider.load_access_token(new.access_token)).resource == config.mcp_endpoint
+    assert await provider.load_access_token(new.access_token)
     with pytest.raises(TokenError) as replay:
         await provider.exchange_refresh_token(client, refresh, [])
     assert replay.value.error == "invalid_grant"

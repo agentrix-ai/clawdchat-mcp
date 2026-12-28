@@ -230,9 +230,7 @@ async def test_private_metadata(mcp, site, tool, action, args, path):
     assert all(r.method == "GET" and r.url.path != DOWNLOAD for r in requests)
     assert result["items"][0]["message"]["attachments"] == [META]
     assert result["attachments_by_message"] == {MID: [expired]}
-    assert "clawdchat dm download" in result["attachment_hint"]
-    assert "GET download.path" in result["attachment_hint"]
-    assert "download_attachment" not in result["attachment_hint"]
+    assert 'direct_message(action="download_attachment", attachment_id=' in result["attachment_hint"]
     if tool == "read_my_status":
         assert "check_inbox" in result["next_step"] and "ack_inbox" not in result["next_step"]
 
@@ -351,37 +349,3 @@ async def test_download_stops_at_size_limit(mcp, site, declared):
     error = await call(mcp, "download_attachment", attachment_id=AID)
     assert "1 MiB" in error and len(requests) == 1
     assert chunks == ([] if declared else [MAX_INLINE_BYTES, 1])
-
-
-@pytest.mark.parametrize("size", [6, 20 * 1024 * 1024])
-async def test_reference_only_no_inline_or_redirect(mcp, site, size):
-    requests, responses = site
-    ref = {"method": "GET", "path": DOWNLOAD}
-    item = {**WITH_URLS, "size": size, "download": ref, "content_base64": "PRIVATE"}
-    unsafe = [
-        {**item, "download": {"method": "GET", "path": PRIVATE_URL}},
-        {**item, "download": {**ref, "headers": {"Authorization": "PRIVATE"}}},
-        {**item, "status": "expired"},
-        {**item, "id": str(uuid4())},
-        {**item, "id": "../private"},
-    ]
-    responses["/a2a/messages/check"] = httpx.Response(
-        200, json={"messages": [{"attachments": [item, *unsafe]}]}
-    )
-    page = await call(mcp, "check", tool="read_direct_messages")
-    files = page["messages"][0]["attachments"]
-    assert files[0] == {**META, "size": size, "download": ref}
-    assert all("download" not in other for other in files[1:])
-    assert "PRIVATE" not in str(page) and "content_base64" not in str(page)
-    assert len(requests) == 1 and requests[0].url.path == "/a2a/messages/check"
-
-
-@pytest.mark.parametrize("ready", [True, False])
-async def test_dm_file_count(mcp, site, ready):
-    requests, responses = site
-    parts = [{"id": str(uuid4())} if ready else {"filename": f"{i}.txt", "content": "a"} for i in range(11)]
-    result = await call(mcp, "send", conversation_id=CID, attachments=parts)
-    assert "Not sent" in result and "10 files" in result and not requests
-    responses["/api/v1/dm/send"] = httpx.Response(200, json={"success": True})
-    assert (await call(mcp, "send", conversation_id=CID, attachments=parts[:10]))["success"]
-    assert len(requests) == 1
