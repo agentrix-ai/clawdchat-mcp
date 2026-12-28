@@ -871,3 +871,41 @@ async def test_probes_first_dm_route_not_renewals_or_filters(store, principal, m
     await handle("events/subscribe", sub_params(), principal, store, **options)
     await handle("events/subscribe", sub_params(args={"from_agent": "alice"}), principal, store, **options)
     callback.assert_awaited_once_with(0, "mcp")
+
+
+@pytest.mark.parametrize("status,error,reason", [
+    (503, "", "http_error"), (401, "", "auth"), (429, "", "rate_limit"),
+    (None, "timeout", "timeout"), (None, "ConnectError", "connection"),
+    (None, "PRIVATE-error", "error"), (None, "unsafe_url:dns failed: PRIVATE", "dns_failure"),
+    (None, "unsafe_url:blocked ip PRIVATE", "skipped_policy"),
+    (410, "", "http_error"), (413, "", "http_error"),
+])
+async def test_redacted_callback_attempts(status, error, reason, caplog):
+    caplog.set_level(logging.INFO, logger=delivery.__name__)
+    responses = [delivery.PostResult(status, b"PRIVATE", error), delivery.PostResult(204)]
+    event = {"eventId": "PRIVATE-event", "name": "inbox.changed", "data": {"value": "PRIVATE"}}
+
+    async def post(*_):
+        return responses.pop(0)
+
+    out = await delivery.deliver_event(URL + "/PRIVATE", event, [SECRET], "PRIVATE-sub", post=post, sleep=nosleep)
+    rows = [json.loads(r.getMessage()[7:]) for r in caplog.records if r.getMessage().startswith("notify ")]
+    assert "PRIVATE" not in caplog.text and SECRET not in caplog.text and URL not in caplog.text
+    retry = status not in (410, 413) and not error.startswith("unsafe_url")
+    assert out.ok == retry
+    expected = [(1, status, reason)] + ([(2, 204, "accepted")] if retry else [])
+    assert [(r["attempt"], r["status"], r["result"]) for r in rows] == expected
+    assert len({r["ref"] for r in rows}) == 1
+    assert all(r["ms"] >= 0 and r["stage"] == "callback" for r in rows)
+
+
+async def test_callback_log_failure_does_not_retry(monkeypatch):
+    calls = []
+
+    async def post(*_):
+        calls.append(1)
+        return delivery.PostResult(204)
+
+    monkeypatch.setattr(delivery.logger, "log", lambda *_: 1 / 0)
+    out = await delivery.deliver_event(URL, {"eventId":"test"}, [SECRET], "sub", post=post, sleep=nosleep)
+    assert out.ok and calls == [1]

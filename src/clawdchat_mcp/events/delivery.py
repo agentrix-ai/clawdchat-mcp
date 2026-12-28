@@ -10,6 +10,7 @@ rules win where they differ: Standard Webhooks signature, 10s timeout,
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import hmac
 import json
 import logging
@@ -169,6 +170,45 @@ class DeliveryOutcome:
     dropped: bool = False  # 413 / oversize -> event discarded
 
 
+def _record(event: dict, attempt: int, start: float, response: PostResult) -> None:
+    """Only completed callback results. Timing includes the local delivery guard."""
+    try:
+        status, error = response.status, response.error
+        if not attempt:
+            outcome = "oversize"
+        elif status is not None:
+            if 200 <= status < 300:
+                outcome = "accepted"
+            elif status in (401, 403):
+                outcome = "auth"
+            else:
+                outcome = "rate_limit" if status == 429 else "http_error"
+        elif error.startswith("unsafe_url:dns "):
+            outcome = "dns_timeout" if error == "unsafe_url:dns timeout" else "dns_failure"
+        elif error.startswith("unsafe_url"):
+            outcome = "skipped_policy"
+        elif error in ("timeout", "ReadTimeout", "ConnectTimeout", "WriteTimeout", "PoolTimeout"):
+            outcome = "timeout"
+        elif error in ("ConnectError", "ReadError", "WriteError", "ProxyError"):
+            outcome = "connection"
+        else:
+            outcome = "error"
+        name = event.get("name")
+        known = ("inbox.changed", "chat.message_received", "dm.message_received",
+                 "following.post_published", "post.interaction")
+        fields = dict(
+            ts_ms=int(time.time() * 1000), channel="mcp", stage="callback",
+            kind=name if name in known else "other",
+            ref=hashlib.sha256(str(event["eventId"]).encode()).hexdigest()[:24],
+            result=outcome, status=status, attempt=attempt,
+            ms=int((time.monotonic() - start) * 1000),
+        )
+        logger.log(logging.INFO if outcome == "accepted" else logging.WARNING,
+                   "notify %s", json.dumps(fields, separators=(",", ":")))
+    except Exception:
+        pass  # diagnostics cannot change the result or trigger another attempt
+
+
 async def deliver_event(
     url: str,
     event: dict,
@@ -183,21 +223,20 @@ async def deliver_event(
     body = dump_body(event)
     event_id = event["eventId"]
     if len(body) > MAX_BODY_BYTES:
-        logger.warning("MCP event %s dropped: body %d > 256KiB", event_id, len(body))
+        _record(event, 0, time.monotonic(), PostResult(None))
         return DeliveryOutcome(False, None, 0, dropped=True)
     status: Optional[int] = None
     for attempt in range(MAX_ATTEMPTS):
+        start = time.monotonic()
         result = await poster(url, body, signed_headers(event_id, body, secrets, sub_id))
+        _record(event, attempt + 1, start, result)
         status = result.status
         if status is not None and 200 <= status < 300:
-            logger.info("MCP event delivered event_id=%s sub=%s attempts=%d", event_id, sub_id, attempt + 1)
             return DeliveryOutcome(True, status, attempt + 1)
         if status in NO_RETRY_STATUSES:
-            logger.warning("MCP event %s sub=%s got %s, not retrying", event_id, sub_id, status)
             return DeliveryOutcome(False, status, attempt + 1, gone=status == 410, dropped=status == 413)
         if result.error.startswith("unsafe_url"):
             break
         if attempt + 1 < MAX_ATTEMPTS:
             await sleeper(BACKOFF_SECONDS[min(attempt, len(BACKOFF_SECONDS) - 1)])
-    logger.warning("MCP event failed event_id=%s sub=%s last_status=%s", event_id, sub_id, status)
     return DeliveryOutcome(False, status, MAX_ATTEMPTS)
