@@ -16,7 +16,7 @@ from uuid import UUID
 from mcp.server.auth.middleware.auth_context import get_access_token as _sdk_get_access_token
 from mcp.server.auth.middleware.bearer_auth import RequireAuthMiddleware
 from mcp.server.auth.provider import AccessToken
-from mcp.server.auth.routes import AUTHORIZATION_PATH, REGISTRATION_PATH, build_metadata, cors_middleware
+from mcp.server.auth.routes import AUTHORIZATION_PATH, REGISTRATION_PATH, TOKEN_PATH, build_metadata, cors_middleware
 from mcp.server.auth.settings import AuthSettings, ClientRegistrationOptions, RevocationOptions
 from mcp.server.fastmcp import FastMCP
 from mcp.server.fastmcp.exceptions import ToolError
@@ -51,7 +51,7 @@ from .auth_provider import (
     select_agent_callback_handler,
     select_agent_page_handler,
 )
-from .authorize_error_page import make_authorize_route
+from .authorize_error_page import make_authorize_route, make_token_route
 from .config import settings
 from .dcr import make_dcr_handler
 from .discovery import (
@@ -212,6 +212,8 @@ class ClawdChatFastMCP(FastMCP):
                 )
             elif path == AUTHORIZATION_PATH:
                 app.routes[index] = make_authorize_route(self._auth_server_provider)
+            elif path == TOKEN_PATH:
+                app.routes[index] = make_token_route(self._auth_server_provider)
             elif path == REGISTRATION_PATH and self._auth_server_provider:
                 app.routes[index] = Route(
                     REGISTRATION_PATH,
@@ -1131,7 +1133,7 @@ def create_mcp_server(transport: str = "streamable-http") -> FastMCP:
                 ),
                 required_scopes=["agent"],
                 resource_server_url=AnyHttpUrl(settings.mcp_endpoint),
-                validate_token_resource=False,
+                validate_token_resource=True,
             ),
         )
 

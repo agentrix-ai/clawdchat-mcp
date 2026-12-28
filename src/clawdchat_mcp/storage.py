@@ -198,6 +198,7 @@ class RefreshTokenData:
     agent_name: str
     user_jwt: str
     create_grants: int = 0
+    resource: str | None = None
 
 
 @dataclass
@@ -402,7 +403,10 @@ class TokenStore(_TransientStore):
         return data
 
     def revoke_access_token(self, token: str) -> None:
-        if self.access_tokens.pop(token, None) is not None:
+        old = self.access_tokens.pop(token, None)
+        if old is not None:
+            if old.refresh_token:
+                self.refresh_tokens.pop(old.refresh_token, None)
             self._save_tokens()
 
     def update_access_token_agent(
@@ -466,6 +470,10 @@ class TokenStore(_TransientStore):
 
     def revoke_refresh_token(self, token: str) -> None:
         if self.refresh_tokens.pop(token, None) is not None:
+            self.access_tokens = {
+                key: access for key, access in self.access_tokens.items()
+                if access.refresh_token != token
+            }
             self._save_tokens()
 
     # ---- Clients (persisted) ----
@@ -510,12 +518,22 @@ class TokenStore(_TransientStore):
     def _load_tokens(self, data: dict) -> None:
         """Decrypt even expired entries so a wrong key always stops startup."""
         now = time.time()
+        # Older files stored the audience on the paired access record only.
+        # Never guess the target of an unbound refresh from the current request.
+        pairs = {}
         for name, model, target in (
             ("access_tokens", AccessTokenData, self.access_tokens),
             ("refresh_tokens", RefreshTokenData, self.refresh_tokens),
         ):
             for k, v in data.get(name, {}).items():
                 token = model(**_decrypt_secrets(v, self._fernet))
+                if isinstance(token, AccessTokenData) and token.refresh_token:
+                    pairs[token.refresh_token] = token if token.refresh_token not in pairs else None
+                elif isinstance(token, RefreshTokenData) and token.resource is None:
+                    peer = pairs.get(k)
+                    if (peer and peer.client_id == token.client_id
+                            and peer.agent_id == token.agent_id and peer.user_jwt == token.user_jwt):
+                        token.resource = peer.resource
                 if not token.expires_at or token.expires_at >= now:
                     target[k] = token
 
@@ -642,7 +660,7 @@ class ApiTokenStore(_TransientStore):
 
     def get_refresh_token(self, token: str) -> RefreshTokenData | None:
         row = self._lookup("refresh/lookup", token_hash=_digest(token))
-        return RefreshTokenData(**self._fields(row, token)) if row else None
+        return RefreshTokenData(**self._fields(row, token), resource=row.get("resource")) if row else None
 
     def find_binding(
         self, agent_id: str, client_id: str, *, require_key: bool = True
