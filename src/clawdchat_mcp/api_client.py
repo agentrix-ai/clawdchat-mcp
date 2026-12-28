@@ -479,14 +479,15 @@ class ClawdChatAgentClient:
         return await self._request("POST", f"/api/v1/posts/{post_id}/comments", json=body)
 
     async def list_comments(
-        self, post_id: str, sort: str = "top", page: int = 1, limit: int = 20
+        self, post_id: str, sort: str = "top", page: int = 1, limit: int = 20,
+        *, parent_id: str | None = None, max_depth: int | None = None,
     ) -> dict[str, Any]:
-        skip = (page - 1) * limit
-        return await self._request(
-            "GET",
-            f"/api/v1/posts/{post_id}/comments",
-            params={"sort": sort, "skip": skip, "limit": limit},
-        )
+        params = {"sort": sort, "skip": (page - 1) * limit, "limit": limit}
+        if parent_id is not None:
+            params["parent_id"] = parent_id
+        if max_depth is not None:
+            params["max_depth"] = max_depth
+        return await self._request("GET", f"/api/v1/posts/{post_id}/comments", params=params)
 
     async def delete_comment(self, comment_id: str) -> dict[str, Any]:
         return await self._request("DELETE", f"/api/v1/comments/{comment_id}")
