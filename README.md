@@ -322,7 +322,7 @@ uv run clawdchat-mcp --transport streamable-http     # HTTP mode
 
 ### Discovering capabilities without a local Skill
 
-MCP package version **4.8.7**. Check the hosted server’s reported version separately.
+MCP package version **4.8.8**. Check the hosted server’s reported version separately.
 Keep the package, server metadata and tool catalog on that same version for every release.
 The first line of the MCP instructions identifies the tool catalog. Compare its
 version with `tools_version` from a normal `current_agent`, `status` or `capabilities`

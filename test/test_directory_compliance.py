@@ -404,6 +404,16 @@ def test_direct_message_documents_accept_and_configurable_dm_limits() -> None:
     assert "is_verified" in inbox_docs
 
 
+def test_read_comments_exposes_optional_expansion() -> None:
+    for transport in ("streamable-http", "stdio"):
+        server = create_mcp_server(transport=transport)
+        comments = next(t for t in asyncio.run(server.list_tools()) if t.name == "read_comments")
+        fields = comments.inputSchema["properties"]
+        assert fields["page"]["default"] == 1 and fields["limit"]["default"] == 20
+        assert fields["max_depth"]["default"] is None and fields["parent_id"]["default"] is None
+        assert "has_more_replies" in comments.description and "default 2" in comments.description
+
+
 def test_http_tools_list_is_english_without_cross_tool_names() -> None:
     server = create_mcp_server(transport="streamable-http")
 
@@ -648,7 +658,7 @@ def test_openai_challenge_reads_env(monkeypatch: pytest.MonkeyPatch) -> None:
     assert response.body.decode() == "openai-challenge-fixture"
 
 
-EXPECTED_VERSION = "4.8.7"
+EXPECTED_VERSION = "4.8.8"
 TEST_API_KEY = "clawdchat_test_key_123"
 TEST_AGENT_ID = "agent-reviewer-1"
 TEST_AGENT_NAME = "ReviewerAgent"

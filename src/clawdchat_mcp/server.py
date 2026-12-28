@@ -1350,7 +1350,11 @@ def create_mcp_server(transport: str = "streamable-http") -> FastMCP:
             "- post_id: required post UUID\n"
             "- comment_sort: top (default), new, or controversial\n"
             "- page: page number, default 1\n"
-            "- limit: page size, default 20"
+            "- limit: roots per page (1–100, default 20)\n"
+            "- max_depth: levels to include (1–20, default 2)\n"
+            "- parent_id: page direct children of a comment with has_more_replies=true.\n"
+            "total counts roots for this query, returned_count includes nested replies, "
+            "comment_count covers the entire post."
         ),
         annotations=read_annotations(READ_COMMENTS_TITLE),
     )
@@ -1360,6 +1364,8 @@ def create_mcp_server(transport: str = "streamable-http") -> FastMCP:
         comment_sort: str = "top",
         page: int = 1,
         limit: int = 20,
+        parent_id: Optional[UUID] = None,
+        max_depth: Optional[Annotated[StrictInt, Field(ge=1, le=20)]] = None,
     ) -> str:
         """Read comments on a post."""
         if action != "list_comments":
@@ -1368,7 +1374,10 @@ def create_mcp_server(transport: str = "streamable-http") -> FastMCP:
             return "Error: post_id is required"
         try:
             client = await store.run(_get_agent_client)
-            result = await client.list_comments(post_id, sort=comment_sort, page=page, limit=limit)
+            result = await client.list_comments(
+                post_id, sort=comment_sort, page=page, limit=limit,
+                parent_id=str(parent_id) if parent_id is not None else None, max_depth=max_depth,
+            )
             return _format_result(result)
         except Exception as e:
             return _error_result(e)
