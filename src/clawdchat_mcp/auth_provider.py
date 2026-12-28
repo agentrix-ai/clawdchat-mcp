@@ -50,7 +50,7 @@ from .auth_confirm import (
     find_owned_agent,
 )
 from .config import settings
-from .user_jwt import renew_if_needed
+from .user_jwt import jwt_subject, renew_if_needed
 from .storage import (
     AccessTokenData,
     ApiTokenStore,
@@ -72,6 +72,10 @@ jinja_env = Environment(loader=FileSystemLoader(str(TEMPLATES_DIR)), autoescape=
 ACCESS_TOKEN_EXPIRY = 7 * 24 * 3600
 REFRESH_TOKEN_EXPIRY = 90 * 24 * 3600
 AUTH_CODE_EXPIRY = 300  # 5 minutes
+
+
+class _BoundRefresh(RefreshToken):
+    agent_id: str
 
 
 class ClawdChatOAuthProvider(OAuthAuthorizationServerProvider):
@@ -137,7 +141,9 @@ class ClawdChatOAuthProvider(OAuthAuthorizationServerProvider):
             redirect_uri_provided_explicitly=params.redirect_uri_provided_explicitly,
             code_challenge=params.code_challenge,
             scopes=params.scopes or ["agent"],
-            resource=params.resource,
+            # One audience per issuer. A legacy omitted indicator gets the server's
+            # own advertised endpoint at new consent, never at refresh.
+            resource=settings.mcp_endpoint if params.resource is None else params.resource,
         ))
 
         # Redirect to our login page (which then redirects to ClawdChat)
@@ -172,6 +178,9 @@ class ClawdChatOAuthProvider(OAuthAuthorizationServerProvider):
         if not code_data:
             raise TokenError(error="invalid_grant", error_description="Authorization code not found or expired")
 
+        if code_data.client_id != client.client_id or code_data.resource != settings.mcp_endpoint:
+            raise TokenError(error="invalid_grant", error_description="Grant binding mismatch")
+
         # Generate tokens
         access_token = self.store.generate_token()
         refresh_token = self.store.generate_token()
@@ -200,6 +209,7 @@ class ClawdChatOAuthProvider(OAuthAuthorizationServerProvider):
             agent_id=code_data.agent_id,
             agent_name=code_data.agent_name,
             user_jwt=code_data.user_jwt,
+            resource=code_data.resource,
             create_grants=code_data.create_grants,
         )
 
@@ -228,9 +238,12 @@ class ClawdChatOAuthProvider(OAuthAuthorizationServerProvider):
         data = await self.store.run(self.store.get_refresh_token, refresh_token)
         if not data:
             return None
-        if data.client_id != client.client_id:
+        if data.client_id != client.client_id or data.resource != settings.mcp_endpoint:
             return None
-        return RefreshToken(
+        return _BoundRefresh(
+            agent_id=data.agent_id,
+            subject=jwt_subject(data.user_jwt) or None,
+            resource=data.resource,
             token=data.token,
             client_id=data.client_id,
             scopes=data.scopes,
@@ -245,9 +258,13 @@ class ClawdChatOAuthProvider(OAuthAuthorizationServerProvider):
         if not old_data or old_data.client_id != client.client_id:
             raise TokenError(error="invalid_grant", error_description="Refresh token not found or expired")
 
-        # Preserve the file flow. The API consumes the old pair only on successful rotation.
-        if not isinstance(self.store, ApiTokenStore):
-            self.store.revoke_refresh_token(refresh_token.token)
+        if (not isinstance(refresh_token, _BoundRefresh)
+                or old_data.resource != settings.mcp_endpoint
+                or refresh_token.resource != old_data.resource
+                or refresh_token.agent_id != old_data.agent_id
+                or refresh_token.subject != (jwt_subject(old_data.user_jwt) or None)
+                or not set(scopes).issubset(old_data.scopes)):
+            raise TokenError(error="invalid_grant", error_description="Grant binding mismatch")
 
         # Generate new tokens
         new_access = self.store.generate_token()
@@ -258,7 +275,20 @@ class ClawdChatOAuthProvider(OAuthAuthorizationServerProvider):
         # Keep the ClawdChat user JWT alive alongside the 90-day refresh token
         user_jwt = await renew_if_needed(old_data.user_jwt) if old_data.user_jwt else ""
 
+        if (jwt_subject(user_jwt) or None) != refresh_token.subject:
+            raise TokenError(error="invalid_grant", error_description="Owner changed")
+        if not isinstance(self.store, ApiTokenStore):
+            # Re-check after the last await. A switch, revocation or competing
+            # rotation during renewal must not resurrect the previous identity.
+            current = self.store.get_refresh_token(refresh_token.token)
+            if (current is not old_data or current.agent_id != refresh_token.agent_id
+                    or current.resource != refresh_token.resource
+                    or (jwt_subject(current.user_jwt) or None) != refresh_token.subject):
+                raise TokenError(error="invalid_grant", error_description="Grant changed")
+            self.store.revoke_refresh_token(refresh_token.token)
+
         access = AccessTokenData(
+            resource=old_data.resource,
             token=new_access,
             client_id=client.client_id,
             scopes=use_scopes,
@@ -272,6 +302,7 @@ class ClawdChatOAuthProvider(OAuthAuthorizationServerProvider):
         )
 
         refresh = RefreshTokenData(
+            resource=old_data.resource,
             token=new_refresh,
             client_id=client.client_id,
             scopes=use_scopes,
@@ -304,7 +335,7 @@ class ClawdChatOAuthProvider(OAuthAuthorizationServerProvider):
     async def load_access_token(self, token: str) -> AccessToken | None:
         """Verify and load an access token."""
         data = await self.store.run(self.store.get_access_token, token)
-        if not data:
+        if not data or data.resource != settings.mcp_endpoint:
             return None
         return AccessToken(
             token=data.token,

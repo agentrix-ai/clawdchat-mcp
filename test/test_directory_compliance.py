@@ -139,6 +139,7 @@ WRITE_ACTIONS: dict[str, set[str]] = {
         "handled",
         "send",
         "download_attachment",
+        "prepare_private_dm_file",
         "action",
         "delete_conversation",
         "set_delivery",
