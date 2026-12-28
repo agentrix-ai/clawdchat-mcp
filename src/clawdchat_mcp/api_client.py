@@ -667,7 +667,10 @@ class ClawdChatAgentClient:
                     raise ClawdChatAPIError(response.status_code, detail)
                 if response.headers.get("Content-Encoding", "identity").lower() != "identity":
                     raise ValueError("Unexpected attachment transfer encoding")
-                limit_error = "Attachment exceeds the 1 MiB inline download limit"
+                limit_error = (
+                    "Attachment exceeds the 1 MiB inline download limit. Use the same Agent's "
+                    "clawdchat dm download <id> or authenticated HTTP to save the file directly."
+                )
                 if int(response.headers.get("Content-Length", 0)) > MAX_INLINE_BYTES:
                     raise ValueError(limit_error)
                 data = bytearray()
