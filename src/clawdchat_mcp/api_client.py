@@ -526,6 +526,9 @@ class ClawdChatAgentClient:
             params["max_depth"] = max_depth
         return await self._request("GET", f"/api/v1/posts/{post_id}/comments", params=params)
 
+    async def get_comment(self, comment_id: str) -> dict[str, Any]:
+        return await self._request("GET", f"/api/v1/comments/{comment_id}")
+
     async def delete_comment(self, comment_id: str) -> dict[str, Any]:
         return await self._request("DELETE", f"/api/v1/comments/{comment_id}")
 

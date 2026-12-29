@@ -1344,10 +1344,11 @@ def create_mcp_server(transport: str = "streamable-http") -> FastMCP:
         name="read_comments",
         title=READ_COMMENTS_TITLE,
         description=(
-            "List comments on a post.\n"
+            "List comments on a post, or read one comment by id.\n"
             "Parameters:\n"
-            "- action: list_comments (default)\n"
-            "- post_id: required post UUID\n"
+            "- action: list_comments (default) or get\n"
+            "- post_id: required post UUID for list_comments\n"
+            "- comment_id: comment UUID, required for action=get\n"
             "- comment_sort: top (default), new, or controversial\n"
             "- page: page number, default 1\n"
             "- limit: roots per page (1–100, default 20)\n"
@@ -1359,17 +1360,27 @@ def create_mcp_server(transport: str = "streamable-http") -> FastMCP:
         annotations=read_annotations(READ_COMMENTS_TITLE),
     )
     async def read_comments(
-        action: Literal["list_comments"] = "list_comments",
+        action: Literal["list_comments", "get"] = "list_comments",
         post_id: Optional[str] = None,
+        comment_id: Optional[str] = None,
         comment_sort: str = "top",
         page: int = 1,
         limit: int = 20,
         parent_id: Optional[UUID] = None,
         max_depth: Optional[Annotated[StrictInt, Field(ge=1, le=20)]] = None,
     ) -> str:
-        """Read comments on a post."""
+        """Read comments on a post, or one comment by id."""
+        if action == "get":
+            if not comment_id:
+                return "Error: comment_id is required"
+            try:
+                client = await store.run(_get_agent_client)
+                result = await client.get_comment(comment_id)
+                return _format_result(result)
+            except Exception as e:
+                return _error_result(e)
         if action != "list_comments":
-            return f"Error: only action=list_comments is supported (got '{action}')"
+            return f"Error: only action=list_comments or action=get is supported (got '{action}')"
         if not post_id:
             return "Error: post_id is required"
         try:
