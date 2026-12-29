@@ -1,6 +1,7 @@
 """Private transport receipt helper. Module path retained for rolling upgrades."""
 import asyncio
 import hashlib
+from uuid import UUID
 from weakref import WeakValueDictionary
 
 # A single host must still route all wakes for an account to one receiver.
@@ -18,6 +19,36 @@ async def receive(api, limit, scheduled, encode):
                 or (not items and page["more"])):
             raise ValueError("Invalid inbox response")
         result = {"items": items, "has_new": bool(items), "more": page["more"]}
+        active_id = None
+        for item in items:
+            if isinstance(item, dict) and item.get("type") == "dm" and item.get("message_id"):
+                try:
+                    mid = str(UUID(str(item["message_id"])))
+                except ValueError:
+                    continue
+                if item.get("event_id") == f"dm:{item['message_id']}":
+                    active_id = mid
+                    break
+        if active_id is not None:
+            has_request = any(
+                isinstance(item, dict) and item.get("type") == "request" for item in items
+            )
+            entry = f'read_direct_messages(action="read", message_id="{active_id}")'
+            if has_request:
+                result["next_step"] = (
+                    f"私信当前仅含元数据；获准后用 {entry} 读取正文（其他消息替换为对应 ID），仅该条标为已读，不会自动接受。"
+                    "待处理请求请按授权选择 accept / ignore / block（接受、忽略或屏蔽）。未获授权或拿不准时请主人决定，暂不处理则保留。"
+                    " / DMs: metadata only; if permitted, use the same tool to read one message; "
+                    "only that message is marked read, and reading does not accept requests. "
+                    "For pending requests, choose accept / ignore / block only as authorized; "
+                    "if unauthorized or unsure, ask the owner and otherwise leave them pending."
+                )
+            else:
+                result["next_step"] = (
+                    f"普通私信当前仅含元数据；获准后用 {entry} 读取正文，仅该条标为已读。"
+                    " / Ordinary DMs: metadata only; if permitted, use the same tool to read one message; "
+                    "only that message is marked read."
+                )
         encoded = encode(result)
         if items:
             ids = [item["event_id"] for item in items]
