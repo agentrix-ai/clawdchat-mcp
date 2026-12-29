@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
+from pydantic import AnyHttpUrl
 from starlette.requests import Request
 from starlette.responses import JSONResponse, PlainTextResponse, Response
 
@@ -104,12 +105,16 @@ def _hostname(host_header: str | None) -> str:
     return (parsed.hostname or raw.split(":")[0]).lower()
 
 
-def public_base_url(host_header: str | None = None) -> str:
-    """Origin used for public metadata (Host-aware for .ai / .cn)."""
+def _server_url(host_header: str | None) -> str:
     hostname = _hostname(host_header)
     if hostname in PRODUCTION_RESOURCE_BY_HOST:
         return f"https://{hostname}"
-    return settings.mcp_server_url.rstrip("/")
+    return settings.mcp_server_url
+
+
+def public_base_url(host_header: str | None = None) -> str:
+    """Origin used for public metadata (Host-aware for .ai / .cn)."""
+    return _server_url(host_header).rstrip("/")
 
 
 def mcp_resource_url(host_header: str | None = None) -> str:
@@ -122,7 +127,8 @@ def mcp_resource_url(host_header: str | None = None) -> str:
 
 def protected_resource_metadata(host_header: str | None = None) -> dict[str, Any]:
     resource = mcp_resource_url(host_header)
-    issuer = public_base_url(host_header)
+    # Match AuthSettings.issuer_url exactly (RFC 8414 §3.3), even at the origin root.
+    issuer = str(AnyHttpUrl(_server_url(host_header)))
     return {
         "resource": resource,
         "authorization_servers": [issuer],
