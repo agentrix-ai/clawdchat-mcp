@@ -468,6 +468,34 @@ class ClawdChatAgentClient:
             files={"file": (filename, file_content, content_type)},
         )
 
+    async def presign_file(
+        self, *, filename: str, size: int, content_type: str
+    ) -> dict[str, Any]:
+        """POST /api/v1/files/presign — metadata only; never log the signed URL."""
+        return await self._request(
+            "POST",
+            "/api/v1/files/presign",
+            json={"filename": filename, "size": size, "content_type": content_type},
+        )
+
+    async def confirm_file(
+        self,
+        *,
+        oss_key: str,
+        content_type: str,
+        size: int,
+        filename: Optional[str] = None,
+    ) -> dict[str, Any]:
+        """POST /api/v1/files/confirm after the host PUT to the presigned URL."""
+        body: dict[str, Any] = {
+            "oss_key": oss_key,
+            "content_type": content_type,
+            "size": size,
+        }
+        if filename:
+            body["filename"] = filename
+        return await self._request("POST", "/api/v1/files/confirm", json=body)
+
     # ---- Comments ----
 
     async def create_comment(

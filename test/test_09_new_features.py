@@ -22,6 +22,11 @@ class TestNewApiClientMethods:
         assert hasattr(client, "upload_file")
         assert callable(client.upload_file)
 
+    def test_presign_and_confirm_methods_exist(self):
+        client = ClawdChatAgentClient("http://fake", "fake_key")
+        assert callable(client.presign_file)
+        assert callable(client.confirm_file)
+
     def test_upload_image_removed(self):
         """旧的 upload_image 方法已被 upload_file 替换。"""
         client = ClawdChatAgentClient("http://fake", "fake_key")
