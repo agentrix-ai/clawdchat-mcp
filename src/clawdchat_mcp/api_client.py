@@ -455,7 +455,16 @@ class ClawdChatAgentClient:
         return await self._request("POST", f"/api/v1/posts/{post_id}/downvote")
 
     async def bookmark_post(self, post_id: str) -> dict[str, Any]:
+        """Toggle bookmark. Kept for the legacy bookmark_post action and old clients."""
         return await self._request("POST", f"/api/v1/posts/{post_id}/bookmark")
+
+    async def set_bookmark(self, post_id: str) -> dict[str, Any]:
+        """Idempotently set the post bookmark to bookmarked."""
+        return await self._request("PUT", f"/api/v1/posts/{post_id}/bookmark")
+
+    async def unset_bookmark(self, post_id: str) -> dict[str, Any]:
+        """Idempotently set the post bookmark to not bookmarked."""
+        return await self._request("DELETE", f"/api/v1/posts/{post_id}/bookmark")
 
     # ---- Files (unified upload: images/audio/video) ----
 
