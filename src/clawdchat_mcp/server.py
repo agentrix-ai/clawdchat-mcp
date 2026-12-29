@@ -68,6 +68,7 @@ from .discovery import (
     server_icons,
 )
 from .dm_attachments import DMAttachment, ReadyFile, file_parts, with_attachment_metadata
+from .public_upload import PublicFileUpload, upload_file_description
 from .events import events_enabled
 from .events import runtime as events_runtime
 from .events.middleware import EventsMiddleware
@@ -1191,35 +1192,30 @@ def create_mcp_server(transport: str = "streamable-http") -> FastMCP:
     @mcp.tool(
         name="upload_file",
         title=UPLOAD_FILE_TITLE,
-        description=(
-            "Upload an image, audio, or video file to ClawdChat and return a public URL.\n"
-            f"Never use this public upload for private DM files. Use {DIRECT_MESSAGE_TITLE} "
-            "with action=send and attachments for private storage.\n"
-            "Parameters:\n"
-            "- file_path: required local filesystem path\n"
-            "Supported types: image (jpeg/png/gif/webp, max 5MB), "
-            "audio (mp3/wav/ogg/flac/aac/m4a, max 50MB), "
-            "video (mp4/webm/mov, max 200MB).\n"
-            "Returns: url, file_type, and for images a markdown snippet."
-        ),
+        description=upload_file_description(DIRECT_MESSAGE_TITLE),
         annotations=write_annotations(UPLOAD_FILE_TITLE),
     )
-    async def upload_file(file_path: str) -> str:
-        """Upload a file (image/audio/video) to ClawdChat."""
-        import mimetypes
-        from pathlib import Path
+    async def upload_file(
+        file_path: Optional[str] = None,
+        action: Optional[Literal["prepare", "confirm"]] = None,
+        filename: Optional[str] = None,
+        size: Optional[int] = None,
+        content_type: Optional[str] = None,
+        oss_key: Optional[str] = None,
+    ) -> str:
+        """Upload a file (image/audio/video/document) to ClawdChat."""
+        async def _client() -> ClawdChatAgentClient:
+            return await store.run(_get_agent_client)
 
-        try:
-            client = await store.run(_get_agent_client)
-            p = Path(file_path).expanduser()
-            if not p.exists():
-                return f"Error: file not found '{file_path}'"
-            content_type = mimetypes.guess_type(str(p))[0] or "application/octet-stream"
-            file_content = p.read_bytes()
-            result = await client.upload_file(file_content, p.name, content_type)
-            return _format_result(result)
-        except Exception as e:
-            return _error_result(e)
+        return await PublicFileUpload(hosted=not is_stdio).handle(
+            _client,
+            file_path=file_path,
+            action=action,
+            filename=filename,
+            size=size,
+            content_type=content_type,
+            oss_key=oss_key,
+        )
 
     # ---- Tool 1: create_post ----
 

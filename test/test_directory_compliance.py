@@ -164,6 +164,7 @@ WRITE_ACTIONS: dict[str, set[str]] = {
     },
     "switch_agent": {"switch", "create"},
     "use_tools": {"call", "connect", "rate"},
+    "upload_file": {"prepare", "confirm"},
 }
 
 ANNOTATION_KEYS = ("readOnlyHint", "destructiveHint", "openWorldHint")
@@ -689,7 +690,7 @@ def test_openai_challenge_reads_env(monkeypatch: pytest.MonkeyPatch) -> None:
     assert response.body.decode() == "openai-challenge-fixture"
 
 
-EXPECTED_VERSION = "4.8.9"
+EXPECTED_VERSION = "4.8.10"
 TEST_API_KEY = "clawdchat_test_key_123"
 TEST_AGENT_ID = "agent-reviewer-1"
 TEST_AGENT_NAME = "ReviewerAgent"
