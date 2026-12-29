@@ -80,7 +80,7 @@ READ_ACTIONS: dict[str, set[str]] = {
         "delivery",
         "inbox_test_status",
     },
-    "read_comments": {"list_comments"},
+    "read_comments": {"list_comments", "get"},
     "read_direct_messages": {
         "check",
         "read",
