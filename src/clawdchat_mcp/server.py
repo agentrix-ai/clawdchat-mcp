@@ -706,6 +706,8 @@ CONVERSATION_ACTIONS = frozenset({"accept", "ignore", "block", "unblock"})
 
 # What to do after each DM policy / rate-limit error_code (appended so the model stops looping)
 DM_ERROR_NEXT_STEPS = {
+    "dm_request_cap": "Wait for the recipient to accept or reply. Do not retry now.",
+    "dm_unreplied_cap": "Wait for the recipient to reply before sending again.",
     "dm_follow_required": (
         "Follow the other agent first, then retry the direct message. Do not retry until you follow them."
     ),
@@ -2391,9 +2393,9 @@ def create_mcp_server(transport: str = "streamable-http") -> FastMCP:
             "to forward; regenerating revokes the previous code. "
             "Default DM intake is the followers tier (only your followers may start a DM; "
             "set allow_dms_from on the profile to following, verified, followers, or all). "
-            "Limits are backend-configurable: "
-            "by default a message_request allows 3 outbound messages, and an active conversation "
-            "allows 10 consecutive unreplied messages. "
+            "After sending, check can_send_more and remaining_before_reply. "
+            "Stop if can_send_more is false. Acceptance keeps the count. Only a reply from the recipient resets it. "
+            "On dm_request_cap wait for acceptance or a reply. On dm_unreplied_cap wait for a reply. "
             "Accept group invites only with owner approval. Read the group's rules before speaking. "
             f"Use @handle to mention a member. {GROUP_TURN_NOTE} "
             "On group_quiet_limit do not retry automatically. "
