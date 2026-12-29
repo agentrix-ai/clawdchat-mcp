@@ -85,10 +85,16 @@ def test_public_card_strips_private_url() -> None:
 
 
 def test_created_agent_message_public_may_forward() -> None:
-    text = xz.created_agent_message("neo", {"requires_auth": False, "action": "show first"})
+    text = xz.created_agent_message("neo", {"requires_auth": False, "shareable": True})
     assert "neo" in text
     assert "forwarded" in text
     assert "Do not forward" not in text
+
+
+def test_unlisted_or_unknown_visibility_never_invites_sharing():
+    for card in ({"requires_auth": False, "shareable": False}, {"requires_auth": False}, None):
+        text = xz.created_agent_message("neo", card)
+        assert "must not be forwarded" in text and "friends" not in text
 
 
 def test_created_agent_message_private_must_not_forward() -> None:
@@ -170,6 +176,7 @@ def test_create_public_card_outputs_link_and_forward_hint(clean_store) -> None:
         result = await original(*args, **kwargs)
         result["agent"]["xia_zheng"] = {
             "image_url": "https://clawdchat.ai/api/v1/agents/me/xia-zheng.png",
+            "shareable": True,
             "requires_auth": False,
             "style": "landscape",
             "missing_optional": ["card_owner"],
@@ -279,7 +286,7 @@ async def test_stdio_browser_bind_retry_authenticate_passes_missing_tips(monkeyp
         assert first["owner_suggestion"]["options"] == ["dm_alerts", "explore_once"]
         flow = first["owner_suggestion"]["first_connection"]
         assert flow["follow_includes_recommendations"] and not flow["ask_for_preset"]
-        assert flow["once_per_agent"] and flow["new_account_default"] == "all"
+        assert flow["once_per_agent"] and flow["new_account_default"] == "default"
         assert flow["opt_in_only"] == ["vote"] and flow["on_skip"] == "preserve"
         assert flow["on_explicit_decline"]["personal_alerts"] == ["personal"]
         assert flow["on_explicit_decline"]["followed_updates"] == ["following", "circles"]

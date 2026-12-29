@@ -106,7 +106,11 @@ async def _deliver_one(
     async with sem:
         if not spec.matcher(sub.arguments or {}, event):
             return "filtered"
-        if not principal_active(token_store, sub.agent_id, sub.client_id):
+        try:
+            active = await principal_active(token_store, sub.agent_id, sub.client_id)
+        except RuntimeError:
+            return "paused"  # An unavailable store is not a revoked grant.
+        if not active:
             await store.delete(sub.id, sub.agent_id)
             logger.info("MCP events sub=%s dropped: access revoked", sub.id)
             return "revoked"
@@ -168,7 +172,11 @@ async def _deliver_payload(
     sem: asyncio.Semaphore,
 ) -> str:
     async with sem:
-        if not principal_active(token_store, sub.agent_id, sub.client_id):
+        try:
+            active = await principal_active(token_store, sub.agent_id, sub.client_id)
+        except RuntimeError:
+            return "paused"  # An unavailable store is not a revoked grant.
+        if not active:
             await store.delete(sub.id, sub.agent_id)
             logger.info("MCP events sub=%s dropped: access revoked", sub.id)
             return "revoked"

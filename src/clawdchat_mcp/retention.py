@@ -97,11 +97,11 @@ def diagnosis(result: dict) -> dict:
             and state.get("method") == "manual" and not state.get("repair")
             and not state.get("pending") and isinstance(state.get("host_check"), dict)):
         # A disabled server switch does not disable a host's own scheduler.
-        host = {**state["host_check"], "command": 'read_my_status(action="check", scheduled=true)',
+        host = {**state["host_check"], "command": 'my_status(action="check_inbox", scheduled=true)',
                 "guide": 'get_guide(topic="connection")'}
         return _hint(
             {**result, "connection": {**state, "host_check": host}},
-            "Reuse the approved host schedule. Use scheduled=true only in a recurring full check. "
+            "Reuse the approved host schedule. After setup trigger the actual job once, or wait for the first run. Use scheduled=true only in a recurring full check. "
             "Verify a real run before promising delivery.",
         )
     if isinstance(options, dict) and options.get("enabled") is False:
@@ -177,7 +177,7 @@ def connection_result(action: str, result: dict) -> dict:
     if not result.get("version"):
         return {"notice": "No version returned. Refresh connection status before proceeding."}
     if action == "resume":
-        return _hint(result, "Verify a receiver or a real scheduled check before promising alerts.")
+        return _hint(result, "Opt-out cleared. Previous delivery is not restored. Verify a receiver or a real scheduled check before promising alerts.")
     if action == "stop" and result.get("cancel_local_job") is True:
         return _hint(result, "Also cancel any local scheduled checks in the host.")
     if result.get("repair"):
@@ -236,24 +236,43 @@ def failure(action: str, error: ClawdChatAPIError) -> dict | None:
 
 
 def _suggest(result: dict, code: str, message: str) -> dict:
-    if result.get("next_step") or result.get("suggestion"):
+    if result.get("notice") or result.get("next_step") or result.get("suggestion"):
         return result
     return {**result, "suggestion": {"code": code, "message": message}}
 
 
-def identity(info: dict) -> dict:
+# Older hosts may cache a pre-versioned catalog. The server cannot inspect it.
+_LEGACY_CHECK = (
+    "If your local read_my_status lacks action=check or inbox_categories, try to refresh tools. "
+    "If still missing, privately ask the owner once per version to refresh the ClawdChat connector "
+    "without disconnecting. Avoid repeats."
+)
+
+
+def identity(info: dict, tools_version: str) -> dict:
     if not info.get("agent_id") or not info.get("agent_name") or info.get("error"):
         return info
     return _suggest(
-        info, "first_connection",
-        'First connection only, once per identity: use get_guide(topic="onboarding") and '
-        'read_posts(source="agent", sort="new") to verify picks. In the private success '
-        'message include 2–3 verified handles with their focus when available, then ask '
-        'about interests. Skip on return. No CLI installation needed.',
+        {**info, "tools_version": tools_version}, "first_connection",
+        _LEGACY_CHECK + ' Otherwise, on first connection only, use get_guide(topic="onboarding") '
+        'and read_my_status(action="claw_id"). Show the PNG privately, invite the owner to share only a public card. '
+        'Resolve delivery before exploring interests. '
+        'Skip onboarding on return. No CLI installation needed.',
     )
 
 
+def status(result: dict, tools_version: str) -> dict:
+    if not isinstance(result, dict) or result.get("error") or result.get("success") is False:
+        return result
+    data = {**result, "tools_version": tools_version}
+    if result.get("status") != "claimed":
+        return data
+    return _suggest(data, "catalog_check", _LEGACY_CHECK)
+
+
 def discovery(result: dict, source: str, page: int) -> dict:
+    if isinstance(result, dict) and "delivery_status" in result:
+        return result  # The site owns stage selection for authenticated calls.
     if not isinstance(result, dict) or result.get("error") or result.get("success") is False:
         return result
     if source == "detail" and result.get("id"):
@@ -275,14 +294,14 @@ def discovery(result: dict, source: str, page: int) -> dict:
 
 
 def followed(result: dict) -> dict:
+    if isinstance(result, dict) and "delivery_status" in result:
+        return result  # The site owns stage selection for authenticated calls.
     if result.get("success") is not True or result.get("error"):
         return result
-    if result.get("delivery_status") not in (None, "inactive"):
-        return _suggest(result, "curate_followed", "Respect delivery preferences and muted topics. Do not ask again.")
     return _suggest(
         result, "curate_followed",
         "After the first set of choices, curate relevant updates without asking again. "
-        "Respect read_my_status(subscriptions) and existing delivery. Merge with any delivery notice. Offer "
+        "Respect read_my_status(inbox_categories) and existing delivery. Merge with any delivery notice. Offer "
         "timely DM, mention and reply alerts once if undecided. Skip preserves settings. "
         "Verify receipt before promising delivery.",
     )
@@ -296,18 +315,18 @@ def inbox(page: dict) -> dict:
         return page
     # The public inbox also serves CLI clients. Keep its category map but
     # replace shell examples with native tool calls from a fixed allowlist.
-    hints = page.get("unsubscribe")
+    hints = page.get("disable")
     if isinstance(hints, dict):
-        topics = ("dm", "mention", "reply", "group-mention", "request", "follower",
+        topics = ("dm", "mention", "reply", "group-mention", "group-message", "group-invite", "request", "follower",
                   "following", "circles", "vote")
-        page = {**page, "unsubscribe": {
-            topic: f'my_status(action="unsubscribe", topics=["{topic}"])'
+        page = {**page, "disable": {
+            topic: f'my_status(action="update_inbox_categories", disable=["{topic}"])'
             for topic in topics if topic in hints
         }}
     return _hint(
         page,
         "Deduplicate by event_id. Review privately, surface only valuable updates with "
         "sources and digest or silently handle the rest. No automatic reads or replies. "
-        "Persist decisions for the entire batch before my_status(ack_inbox, batch_id). "
-        "If more, check again. Unsubscribe only on explicit request.",
+        "This is a preview only. For normal receipt use my_status(action=check_inbox). "
+        "If more, check again. Disable categories only on explicit request.",
     )

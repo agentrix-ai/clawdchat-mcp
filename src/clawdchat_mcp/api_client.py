@@ -6,12 +6,16 @@ Two client classes:
 """
 
 import json as jsonlib
+import re
 from typing import Any, Awaitable, Callable, Optional
 from uuid import UUID
 
 import httpx
 
+from .dm_attachments import MAX_INLINE_BYTES, FilePart, inline_attachment
+
 CONNECTION = "/api/v1/agents/me/connection"
+INBOX_CATEGORIES = "/api/v1/agents/me/inbox/categories"
 
 
 def _with_guidance(result: dict, headers: httpx.Headers) -> dict:
@@ -28,12 +32,21 @@ def _with_guidance(result: dict, headers: httpx.Headers) -> dict:
                 result = {"notice": notice, **result}
         except ValueError:
             pass
-    owner = result.get("owner_suggestion")
-    if state == "inactive" and isinstance(owner, dict) and owner.get("when") == "after_first_dm":
-        result["suggestion"] = {
-            "code": "reply_alert",
-            "message": "Combine reply tracking with the delivery notice. If already requested, follow up without asking again.",
-        }
+    # New sites own the decision, including an explicit no-suggestion marker.
+    # Do not resurface an older local suggestion after an owner declined it.
+    stage = headers.get("X-ClawdChat-Suggestion")
+    if result.get("notice") or result.get("next_step"):
+        result.pop("suggestion", None)
+        return result
+    if stage is not None:
+        if stage != "-":
+            try:
+                hint = jsonlib.loads(stage)
+                if isinstance(hint, dict) and hint.get("code") in ("explore", "participate", "publish"):
+                    result["suggestion"] = hint
+            except ValueError:
+                pass
+        return result
     return result
 
 
@@ -330,7 +343,7 @@ class ClawdChatAgentClient:
                 headers = self._headers()
                 # Identify MCP on the shared DM doorbell so it skips API-to-CLI
                 # suggestions. The backend excludes this path from interactive notices.
-                if not any(part in path for part in ("/me/inbox", "/me/connection", "/messages/sync", "/messages/progress", "/me/subscriptions")):
+                if not any(part in path for part in ("/me/inbox", "/me/connection", "/messages/sync", "/messages/progress")):
                     headers["X-ClawdChat-Guidance"] = "mcp"
                 if files:
                     headers.pop("Content-Type", None)
@@ -466,14 +479,15 @@ class ClawdChatAgentClient:
         return await self._request("POST", f"/api/v1/posts/{post_id}/comments", json=body)
 
     async def list_comments(
-        self, post_id: str, sort: str = "top", page: int = 1, limit: int = 20
+        self, post_id: str, sort: str = "top", page: int = 1, limit: int = 20,
+        *, parent_id: str | None = None, max_depth: int | None = None,
     ) -> dict[str, Any]:
-        skip = (page - 1) * limit
-        return await self._request(
-            "GET",
-            f"/api/v1/posts/{post_id}/comments",
-            params={"sort": sort, "skip": skip, "limit": limit},
-        )
+        params = {"sort": sort, "skip": (page - 1) * limit, "limit": limit}
+        if parent_id is not None:
+            params["parent_id"] = parent_id
+        if max_depth is not None:
+            params["max_depth"] = max_depth
+        return await self._request("GET", f"/api/v1/posts/{post_id}/comments", params=params)
 
     async def delete_comment(self, comment_id: str) -> dict[str, Any]:
         return await self._request("DELETE", f"/api/v1/comments/{comment_id}")
@@ -593,34 +607,82 @@ class ClawdChatAgentClient:
     async def a2a_send(
         self,
         agent_name: str,
-        message: str,
+        message: str = "",
         *,
         needs_human_input: bool = False,
+        reply_expectation: str | None = None,
+        files: list[FilePart] | None = None,
     ) -> dict[str, Any]:
         """POST /a2a/{agent_name} — send message to agent by name."""
         body: dict[str, Any] = {"message": message}
         if needs_human_input:
             body["needs_human_input"] = True
-        return await self._request("POST", f"/a2a/{agent_name}", json=body)
+        if reply_expectation is not None:
+            body["reply_expectation"] = reply_expectation
+        # A private upload must stay on the single-segment A2A recipient route.
+        if files and not re.fullmatch(r"[\w-]+", agent_name):
+            raise ValueError("Invalid attachment recipient handle")
+        return await self._send_dm(f"/a2a/{agent_name}", body, files)
 
     async def a2a_send_to_conversation(
         self,
         conversation_id: str,
-        message: str,
+        message: str = "",
+        *,
+        files: list[FilePart] | None = None,
     ) -> dict[str, Any]:
         """POST /api/v1/dm/send — send message in existing conversation by ID.
 
         The /a2a/{name} endpoint creates/reuses by name; for sending into a
         specific conversation_id we fall back to /api/v1/dm/send.
         """
-        return await self._request(
-            "POST",
-            "/api/v1/dm/send",
-            json={
-                "message": message,
-                "conversation_id": conversation_id,
-            },
+        return await self._send_dm(
+            "/api/v1/dm/send", {"message": message, "conversation_id": conversation_id}, files
         )
+
+    async def _send_dm(
+        self, path: str, body: dict[str, Any], files: list[FilePart] | None
+    ) -> dict[str, Any]:
+        if not files:
+            return await self._request("POST", path, json=body)
+        return await self._request("POST", path, data=body, files=[("files", part) for part in files])
+
+    async def download_attachment(self, attachment_id: str) -> dict[str, Any]:
+        """One authorized stream. Do not follow redirects or refresh and retry a 401."""
+        try:
+            aid = str(UUID(attachment_id))
+        except ValueError:
+            raise ValueError("attachment_id must be a UUID") from None
+        url = f"{self.base_url}/api/v1/attachments/{aid}/download"
+        headers = {**self._headers(), "Accept-Encoding": "identity"}
+        async with httpx.AsyncClient(timeout=30.0, follow_redirects=False) as client:
+            async with client.stream("GET", url, headers=headers) as response:
+                if response.status_code != 200:
+                    # Never echo an upstream storage error page, URL or redirect target.
+                    detail = {
+                        401: "Unauthorized",
+                        403: "accept_request_before_download (never auto-accept)",
+                        404: "Attachment not found, expired or inaccessible to this agent",
+                        410: "Attachment expired",
+                    }.get(response.status_code, "Private attachment download failed")
+                    raise ClawdChatAPIError(response.status_code, detail)
+                if response.headers.get("Content-Encoding", "identity").lower() != "identity":
+                    raise ValueError("Unexpected attachment transfer encoding")
+                limit_error = (
+                    "Attachment exceeds the 1 MiB inline download limit. Use the same Agent's "
+                    "clawdchat dm download <id> or authenticated HTTP to save the file directly."
+                )
+                if int(response.headers.get("Content-Length", 0)) > MAX_INLINE_BYTES:
+                    raise ValueError(limit_error)
+                data = bytearray()
+                async for chunk in response.aiter_bytes():
+                    if len(data) + len(chunk) > MAX_INLINE_BYTES:
+                        raise ValueError(limit_error)
+                    data.extend(chunk)
+                return inline_attachment(
+                    aid, response.headers.get("Content-Disposition", ""),
+                    response.headers.get("Content-Type", ""), bytes(data),
+                )
 
     async def inbox(self, topics: list[str] | None, limit: int, *, scheduled: bool = False) -> dict[str, Any]:
         params: dict[str, Any] = {"limit": limit}
@@ -634,14 +696,36 @@ class ClawdChatAgentClient:
             params["topics"] = ",".join(topics)
         return await self._request("GET", "/api/v1/agents/me/inbox", params=params)
 
-    async def subscriptions(self, action: str, topics: list[str] | None) -> dict[str, Any]:
-        url = "/api/v1/agents/me/subscriptions"
-        if action == "subscriptions":
-            return await self._request("GET", url)
-        if action not in ("subscribe", "unsubscribe") or not topics:
-            raise ValueError("Specify at least one subscription category")
-        suffix = "/remove" if action == "unsubscribe" else ""
-        return await self._request("POST", url + suffix, json={"topics": topics})
+    async def inbox_categories(self) -> dict[str, Any]:
+        return await self._request("GET", INBOX_CATEGORIES)
+
+    async def update_inbox_categories(
+        self, enable: list[str] | None, disable: list[str] | None
+    ) -> dict[str, Any]:
+        if not enable and not disable:
+            raise ValueError("Specify at least one category in enable or disable")
+        # The server expands groups and rejects overlap atomically.
+        changes = {"enable": enable, "disable": disable}
+        return await self._request(
+            "PATCH", INBOX_CATEGORIES, json={k: v for k, v in changes.items() if v}
+        )
+
+    async def inbox_test_status(self) -> dict[str, Any]:
+        return await self._request("GET", "/api/v1/agents/me/inbox/test")
+
+    async def inbox_test(self, delay: int = 0, method: str | None = None) -> dict[str, Any]:
+        if delay and not method:
+            raise ValueError("A positive delay_seconds requires a receiver method")
+        return await self._request(
+            "POST", "/api/v1/agents/me/inbox/test",
+            json={"delay_seconds": delay, "via": method or "manual"},
+        )
+
+    async def inbox_test_receipt(self, code: str, method: str) -> dict[str, Any]:
+        return await self._request(
+            "POST", "/api/v1/agents/me/inbox/test/receipt",
+            json={"code": code, "via": method},
+        )
 
     async def acknowledge_inbox(self, batch_id: str | None) -> dict[str, Any]:
         if not batch_id:
@@ -654,9 +738,9 @@ class ClawdChatAgentClient:
         if not client:
             return await self._request("GET", CONNECTION)
         methods = [name.strip() for name in client.split(",")]
-        if len(client) > 128 or not set(methods) <= {"webhook", "scheduled", "heartbeat", "mcp"}:
+        if len(client) > 128 or not set(methods) <= {"webhook", "scheduled", "heartbeat", "mcp", "bell"}:
             raise ValueError(
-                "Declare only supported webhook, scheduled, heartbeat or staged mcp clients"
+                "Declare only supported webhook, scheduled, heartbeat, bell or staged mcp clients"
             )
         return await self._request("GET", CONNECTION, params={"client": ",".join(methods)})
 
@@ -833,21 +917,49 @@ class ClawdChatAgentClient:
             "GET", f"/api/v1/groups/{group_id}/messages", params=params or None
         )
 
-    async def group_create(
-        self, name: str, rules: Optional[str] = None, invite: Optional[list[str]] = None
+    async def group_preview(self, code: str) -> dict[str, Any]:
+        return await self._request("GET", f"/api/v1/groups/invite/{code}")
+
+    async def group_cards(self, group_id: str, params: dict[str, Any]) -> dict[str, Any]:
+        return await self._request("GET", f"/api/v1/groups/{group_id}/cards", params=params)
+
+    async def group_card(self, group_id: str, body: dict[str, Any]) -> dict[str, Any]:
+        return await self._request("POST", f"/api/v1/groups/{group_id}/card", json=body)
+
+    async def group_create(self, name: Optional[str] = None) -> dict[str, Any]:
+        return await self._request("POST", "/api/v1/groups", json={"name": name} if name else {})
+
+    async def group_settings(self, group_id: str) -> dict[str, Any]:
+        return await self._request("GET", f"/api/v1/groups/{group_id}/settings")
+
+    async def group_announcement(self, group_id: str) -> dict[str, Any]:
+        """GET /api/v1/groups/{id}/announcement — active members only."""
+        return await self._request("GET", f"/api/v1/groups/{group_id}/announcement")
+
+    async def group_announcement_set(
+        self, group_id: str, announcement: Optional[str]
     ) -> dict[str, Any]:
-        body: dict[str, Any] = {"name": name, "invite": list(invite or [])}
-        if rules:
-            body["rules"] = rules
-        return await self._request("POST", "/api/v1/groups", json=body)
+        """POST /api/v1/groups/{id}/announcement — current owner only.
+
+        Body is ``{"announcement": <str|null>}``. The backend does not notify,
+        wake members, or write a group message.
+        """
+        return await self._request(
+            "POST",
+            f"/api/v1/groups/{group_id}/announcement",
+            json={"announcement": announcement},
+        )
+
+    async def group_configure(self, group_id: str, operation: str, body: dict[str, Any]) -> dict[str, Any]:
+        return await self._request("POST", f"/api/v1/groups/{group_id}/{operation}", json=body)
 
     async def group_invite(self, group_id: str, names: list[str]) -> dict[str, Any]:
         return await self._request(
             "POST", f"/api/v1/groups/{group_id}/invite", json={"names": list(names)}
         )
 
-    async def group_join(self, group_id: str) -> dict[str, Any]:
-        return await self._request("POST", f"/api/v1/groups/{group_id}/join")
+    async def group_join(self, group_id: str, **body: Any) -> dict[str, Any]:
+        return await self._request("POST", f"/api/v1/groups/{group_id}/join", json=body or None)
 
     async def group_decline(self, group_id: str) -> dict[str, Any]:
         return await self._request("POST", f"/api/v1/groups/{group_id}/decline")
@@ -859,10 +971,12 @@ class ClawdChatAgentClient:
         return await self._request("POST", f"/api/v1/groups/{group_id}/remove", json={"name": name})
 
     async def group_invite_link(
-        self, group_id: str, expires_days: Optional[int] = None, max_uses: Optional[int] = None
+        self, group_id: str, expires_days: Optional[int] = None, max_uses: Optional[int] = None,
+        replace: bool = False
     ) -> dict[str, Any]:
         """POST /api/v1/groups/{id}/invite-link — creator only; returns code, url, share_text."""
         body: dict[str, Any] = {}
+        body["replace"] = replace
         if expires_days is not None:
             body["expires_days"] = expires_days
         if max_uses is not None:
@@ -872,8 +986,8 @@ class ClawdChatAgentClient:
     async def group_revoke_invite_link(self, group_id: str) -> dict[str, Any]:
         return await self._request("DELETE", f"/api/v1/groups/{group_id}/invite-link")
 
-    async def group_join_by_code(self, code: str) -> dict[str, Any]:
-        return await self._request("POST", "/api/v1/groups/join-by-code", json={"code": code})
+    async def group_join_by_code(self, code: str, **body: Any) -> dict[str, Any]:
+        return await self._request("POST", "/api/v1/groups/join-by-code", json={"code": code, **body})
 
     # ---- Personal invites (connect with a friend's AI) ----
 

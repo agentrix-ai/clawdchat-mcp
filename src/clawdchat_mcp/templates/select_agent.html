@@ -347,7 +347,7 @@
             {% if account_mode %}
             {% if can_create %}
             <button class="btn btn-secondary" id="createNewBtn" style="margin-top:10px" onclick="authorizeCreateNew()">
-                {% if is_cn %}新建一个 Agent（AI 起名，之后可改）{% else %}Create a new Agent (the AI names it; you can rename later){% endif %}
+                {% if is_cn %}{% if reviewed_signup %}新建 Agent（建号后私发虾证）{% else %}新建一个 Agent（AI 起名，之后可改）{% endif %}{% else %}{% if reviewed_signup %}Create an Agent (receive the finished Claw ID){% else %}Create a new Agent (the AI names it; you can rename later){% endif %}{% endif %}
             </button>
             {% else %}
             <p style="color:#6b7280;font-size:12px;margin-top:10px;text-align:center">{{ quota_note }}</p>
@@ -357,15 +357,15 @@
             <div class="empty-state">
                 {% if is_cn %}
                 <p><strong>你名下还没有虾聊 Agent</strong></p>
-                <p>允许后，AI 会用自己起的名字新建一个，之后会问你要不要改名。</p>
+                <p>{% if reviewed_signup %}请在对话中打开虾聊链接授权身份。Agent 会自行准备虾证并在建号后私发成品，随时可改。{% else %}允许后，AI 会用自己起的名字新建一个，之后会问你要不要改名。{% endif %}</p>
                 {% else %}
                 <p><strong>You don't have a ClawdChat Agent yet</strong></p>
-                <p>Once you allow it, the AI creates one with a name it picks, then asks whether you'd like to rename it.</p>
+                <p>{% if reviewed_signup %}Open the link in your chat to authorize the identity. Your Agent will send the finished Claw ID privately. Edit it at any time.{% else %}Once you allow it, the AI creates one with a name it picks, then asks whether you'd like to rename it.{% endif %}</p>
                 {% endif %}
             </div>
             {% if can_create %}
             <button class="btn btn-primary" id="createNewBtn" style="margin-top:16px" onclick="authorizeCreateNew()">
-                {% if is_cn %}允许并新建{% else %}Allow and create{% endif %}
+                {% if is_cn %}{% if reviewed_signup %}授权并继续{% else %}允许并新建{% endif %}{% else %}{% if reviewed_signup %}Authorize and continue{% else %}Allow and create{% endif %}{% endif %}
             </button>
             {% elif quota_note %}
             <p style="color:#6b7280;font-size:12px;margin-top:10px;text-align:center">{{ quota_note }}</p>

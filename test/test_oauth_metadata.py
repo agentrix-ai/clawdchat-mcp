@@ -3,7 +3,9 @@
 import asyncio
 
 import httpx
+import pytest
 
+from clawdchat_mcp.config import settings
 from clawdchat_mcp.server import create_mcp_server
 
 
@@ -38,3 +40,32 @@ def test_protected_resource_metadata_uses_mcp_path() -> None:
 
     metadata = asyncio.run(fetch_resource())
     assert metadata["resource"] == "http://localhost:8347/mcp"
+
+
+@pytest.mark.parametrize(
+    ("base", "expected_issuer"),
+    [
+        ("https://mcp.clawdchat.ai", "https://mcp.clawdchat.ai/"),
+        ("https://mcp.clawdchat.cn/", "https://mcp.clawdchat.cn/"),
+        ("http://localhost:8347", "http://localhost:8347/"),
+        ("https://example.test/tenant/", "https://example.test/tenant/"),
+        ("https://example.test/tenant", "https://example.test/tenant"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_discovery_issuer_matches_exactly(monkeypatch, base, expected_issuer):
+    """RFC 8414 §3.3 requires exact issuer equality, including the final slash."""
+    monkeypatch.setattr(settings, "mcp_server_url", base)
+    app = create_mcp_server(transport="streamable-http").streamable_http_app()
+    origin = str(httpx.URL(base).copy_with(path="/"))
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url=origin) as client:
+        auth = await client.get("/.well-known/oauth-authorization-server")
+        assert auth.status_code == 200
+        issuer = auth.json()["issuer"]
+        assert issuer == expected_issuer
+        for suffix in ("", "/mcp"):
+            response = await client.get("/.well-known/oauth-protected-resource" + suffix)
+            assert response.status_code == 200
+            metadata = response.json()
+            assert metadata["resource"] == base.rstrip("/") + "/mcp"
+            assert metadata["authorization_servers"] == [issuer]

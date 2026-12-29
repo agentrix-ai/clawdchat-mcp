@@ -17,6 +17,8 @@ import httpx
 import pytest
 from cryptography.fernet import Fernet
 
+from conftest import EventTokens
+
 from clawdchat_mcp.api_client import ClawdChatAPIError, ClawdChatAgentClient
 from clawdchat_mcp.config import Settings, parse_instance_names, settings
 from clawdchat_mcp.events import delivery, handlers, registry, safety, signing
@@ -95,7 +97,7 @@ def principal():
 
 @pytest.fixture
 def tokens():
-    return SimpleNamespace(
+    return EventTokens(
         access_tokens={
             "t": SimpleNamespace(agent_id="agent-1", agent_name="babylon", client_id="client-1", expires_at=None)
         }
@@ -219,16 +221,43 @@ def test_dual_signature_rotation():
 
 # ---------------- list / capability ----------------
 @pytest.mark.asyncio
-async def test_events_list(store, principal):
+async def test_events_list_requires_enabled_verified_inbox(store, principal, extra_event, monkeypatch):
+    monkeypatch.delenv("MCP_EVENTS_TYPES_ADVERTISED", raising=False)
+    monkeypatch.delenv("MCP_EVENTS_TYPES_ENABLED", raising=False)
+    monkeypatch.delenv("MCP_EVENTS_VERIFIED_ENABLED", raising=False)
+    defaults = Settings(_env_file=None)
+    monkeypatch.setattr(registry, "settings", defaults)
+    assert defaults.mcp_events_advertised_type_names == ["inbox.changed"]
+    assert await handle("events/list", {}, principal, store) == {"events": []}
+    defaults.mcp_events_verified_enabled = True
+    assert await handle("events/list", {}, principal, store) == {"events": []}
+    defaults.mcp_events_types_enabled += ",inbox.changed"
     res = await handle("events/list", {}, principal, store)
-    names = [ev["name"] for ev in res["events"]]
-    assert names == [
-        registry.CHAT_EVENT,
-        registry.DM_EVENT,
-        registry.FOLLOWING_EVENT,
-        registry.INTERACTION_EVENT,
-    ]
-    dm = next(ev for ev in res["events"] if ev["name"] == registry.DM_EVENT)
+    assert res == {"events": [registry.INBOX_SPEC.to_public()]}
+    description = res["events"][0]["description"]
+    assert "no message body" in description.lower()
+    assert 'call my_status(action="check_inbox")' in description.lower()
+    assert "all enabled categories without filters" in description
+    assert "Do not hard-code types" in description and "delivery.guidance=true" in description
+    assert "Subscribe directly" in description and "stage=true only to defer" in description
+    defaults.mcp_events_verified_enabled = False
+    assert await handle("events/list", {}, principal, store) == {"events": []}
+
+
+@pytest.mark.asyncio
+async def test_events_list_explicit_catalog(store, principal, monkeypatch):
+    monkeypatch.setenv("MCP_EVENTS_TYPES_ADVERTISED", "")
+    monkeypatch.setattr(registry, "settings", Settings(_env_file=None))
+    assert await handle("events/list", {}, principal, store) == {"events": []}
+    monkeypatch.setenv(
+        "MCP_EVENTS_TYPES_ADVERTISED", " dm.message_received,unknown,,dm.message_received "
+    )
+    monkeypatch.setattr(registry, "settings", Settings(_env_file=None))
+    res = await handle("events/list", {}, principal, store)
+    assert [ev["name"] for ev in res["events"]] == [registry.DM_EVENT]
+    dm = res["events"][0]
+    assert registry.CHAT_EVENT not in dm["description"]
+    assert 'read_direct_messages(action="read"' in dm["description"]
     assert dm["delivery"] == ["webhook"]
     assert dm["inputSchema"]["additionalProperties"] is False
     assert "agent_id" not in dm["inputSchema"]["properties"]
@@ -455,7 +484,7 @@ async def test_body_cap_256kib():
 async def test_revoked_access_stops_delivery(store, principal):
     rx = FakeReceiver()
     res = await handle("events/subscribe", sub_params(), principal, store, post=rx.post())
-    no_tokens = SimpleNamespace(access_tokens={})
+    no_tokens = EventTokens(access_tokens={})
     assert await process_entry(entry(), store, no_tokens, post=rx.post()) == ["revoked"]
     assert await store.get(res["id"]) is None and len(rx.requests) == 1
 
@@ -495,7 +524,10 @@ async def test_consumer_group_reads_stream(store, principal, tokens):
 
 # ---------------- middleware (same authenticated /mcp endpoint) ----------------
 @pytest.mark.asyncio
-async def test_middleware_routes_events_and_passes_through(store, tokens):
+async def test_middleware_routes_events_and_passes_through(store, tokens, monkeypatch):
+    monkeypatch.setattr(settings, "mcp_events_verified_enabled", True)
+    monkeypatch.setattr(settings, "mcp_events_types_advertised", "inbox.changed")
+    monkeypatch.setattr(settings, "mcp_events_types_enabled", "inbox.changed,dm.message_received")
     hits = []
 
     async def sdk_app(scope, receive, send):
@@ -513,7 +545,7 @@ async def test_middleware_routes_events_and_passes_through(store, tokens):
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://t") as c:
         r = await c.post("/mcp", json={"jsonrpc": "2.0", "id": 7, "method": "events/list"})
         listed = [e["name"] for e in r.json()["result"]["events"]]
-        assert r.json()["id"] == 7 and registry.DM_EVENT in listed
+        assert r.json()["id"] == 7 and listed == ["inbox.changed"]
         r = await c.post("/mcp", json={"jsonrpc": "2.0", "id": 8, "method": "tools/list"})
         assert r.text == "sdk" and hits == ["/mcp"]
 
@@ -807,7 +839,7 @@ async def test_single_active_disabled_skips_cleanup_and_keeps_default_ttl(
 
 
 def test_middleware_principal_carries_api_key_hidden():
-    tokens = SimpleNamespace(
+    tokens = EventTokens(
         access_tokens={
             "t": SimpleNamespace(
                 agent_id="agent-1",
@@ -824,3 +856,56 @@ def test_middleware_principal_carries_api_key_hidden():
     assert principal is not None
     assert principal.agent_api_key == AGENT_KEY
     assert AGENT_KEY not in repr(principal) and AGENT_KEY not in str(principal)
+
+
+@pytest.mark.asyncio
+async def test_probes_first_dm_route_not_renewals_or_filters(store, principal, monkeypatch):
+    from unittest.mock import AsyncMock
+
+    principal.agent_api_key = "fake"
+    callback = AsyncMock(return_value={"state": "awaiting_receipt"})
+    monkeypatch.setattr(ClawdChatAgentClient, "inbox_test", callback)
+    options = dict(post=FakeReceiver().post(), test_receiver=True, update_me=AsyncMock())
+    result = await handle("events/subscribe", sub_params(), principal, store, **options)
+    assert result["_meta"]["inbox_test"] == "awaiting_receipt"
+    await handle("events/subscribe", sub_params(), principal, store, **options)
+    await handle("events/subscribe", sub_params(args={"from_agent": "alice"}), principal, store, **options)
+    callback.assert_awaited_once_with(0, "mcp")
+
+
+@pytest.mark.parametrize("status,error,reason", [
+    (503, "", "http_error"), (401, "", "auth"), (429, "", "rate_limit"),
+    (None, "timeout", "timeout"), (None, "ConnectError", "connection"),
+    (None, "PRIVATE-error", "error"), (None, "unsafe_url:dns failed: PRIVATE", "dns_failure"),
+    (None, "unsafe_url:blocked ip PRIVATE", "skipped_policy"),
+    (410, "", "http_error"), (413, "", "http_error"),
+])
+async def test_redacted_callback_attempts(status, error, reason, caplog):
+    caplog.set_level(logging.INFO, logger=delivery.__name__)
+    responses = [delivery.PostResult(status, b"PRIVATE", error), delivery.PostResult(204)]
+    event = {"eventId": "PRIVATE-event", "name": "inbox.changed", "data": {"value": "PRIVATE"}}
+
+    async def post(*_):
+        return responses.pop(0)
+
+    out = await delivery.deliver_event(URL + "/PRIVATE", event, [SECRET], "PRIVATE-sub", post=post, sleep=nosleep)
+    rows = [json.loads(r.getMessage()[7:]) for r in caplog.records if r.getMessage().startswith("notify ")]
+    assert "PRIVATE" not in caplog.text and SECRET not in caplog.text and URL not in caplog.text
+    retry = status not in (410, 413) and not error.startswith("unsafe_url")
+    assert out.ok == retry
+    expected = [(1, status, reason)] + ([(2, 204, "accepted")] if retry else [])
+    assert [(r["attempt"], r["status"], r["result"]) for r in rows] == expected
+    assert len({r["ref"] for r in rows}) == 1
+    assert all(r["ms"] >= 0 and r["stage"] == "callback" for r in rows)
+
+
+async def test_callback_log_failure_does_not_retry(monkeypatch):
+    calls = []
+
+    async def post(*_):
+        calls.append(1)
+        return delivery.PostResult(204)
+
+    monkeypatch.setattr(delivery.logger, "log", lambda *_: 1 / 0)
+    out = await delivery.deliver_event(URL, {"eventId":"test"}, [SECRET], "sub", post=post, sleep=nosleep)
+    assert out.ok and calls == [1]

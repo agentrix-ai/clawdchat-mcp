@@ -16,6 +16,8 @@ import httpx
 import pytest
 from cryptography.fernet import Fernet
 
+from conftest import EventTokens
+
 from clawdchat_mcp.config import Settings, settings
 from clawdchat_mcp.events import delivery, registry, signing
 from clawdchat_mcp.events.consumer import _fanout_agent_ids, flush_due_digests, process_entry
@@ -152,7 +154,7 @@ def principal():
 
 @pytest.fixture
 def tokens():
-    return SimpleNamespace(
+    return EventTokens(
         access_tokens={
             "t": SimpleNamespace(
                 agent_id="agent-1", agent_name="babylon", client_id="client-1", expires_at=None
@@ -258,6 +260,16 @@ def test_parse_v2_envelope_and_invalid_data():
     assert ev.get("preview") == "yo"
     assert registry.parse_stream_entry({"v": "2", "type": DM, "data": "not-json"}) is None
     assert registry.parse_stream_entry({"v": "2", "data": "{}"}) is None
+
+
+@pytest.mark.parametrize("name,source", [(CHAT, DM), (DM, DM), (INTERACTION, INTERACTION)])
+def test_missing_stream_preview_is_normal(name, source):
+    entry = {"v": "2", "type": source, "data": "{}"}
+    event = registry.build_event(entry, agent_name="a", name=name)
+    assert event["data"]["preview"] == ""
+    definition = registry.EVENTS[name]
+    assert "empty or missing preview" in definition["description"]
+    assert "empty" in definition["payloadSchema"]["properties"]["preview"]["description"]
 
 
 def test_kinds_normalized_sorted_stable_sid():
@@ -444,6 +456,7 @@ async def test_fanout_truncation_logs_redacted_warning(store, principal, caplog,
 
 @pytest.mark.asyncio
 async def test_digest_buffers_then_flush_due_digests(store, principal, tokens, monkeypatch):
+    monkeypatch.setattr(settings, "mcp_events_types_advertised", FOLLOWING)
     monkeypatch.setattr(settings, "mcp_events_digest_window_seconds", 60)
     monkeypatch.setattr(settings, "mcp_events_digest_max_posts", 2)
     rx = FakeReceiver()
@@ -453,6 +466,8 @@ async def test_digest_buffers_then_flush_due_digests(store, principal, tokens, m
     assert await process_entry(
         following_post(post_id="p-1"), store, tokens, post=rx.post(), sleep=nosleep, now=now
     ) == ["buffered"]
+    # Hiding the name must preserve both the pending window and new arrivals.
+    monkeypatch.setattr(settings, "mcp_events_types_advertised", "inbox.changed")
     assert await process_entry(
         following_post(post_id="p-2", author_name="Bob"),
         store,
@@ -607,6 +622,7 @@ async def test_interaction_minute_rate_limit_and_payload(store, principal, token
 
 @pytest.mark.asyncio
 async def test_types_whitelist_hides_and_rejects(store, principal, monkeypatch):
+    monkeypatch.setattr(settings, "mcp_events_types_advertised", f"{DM},{CHAT}")
     monkeypatch.setattr(settings, "mcp_events_types_enabled", "dm.message_received")
     res = await handle("events/list", {}, principal, store)
     assert [e["name"] for e in res["events"]] == [DM]
@@ -624,6 +640,7 @@ async def test_types_whitelist_hides_and_rejects(store, principal, monkeypatch):
 
 @pytest.mark.asyncio
 async def test_max_subs_per_agent_allows_replace_not_fifth(store, principal, monkeypatch):
+    monkeypatch.setattr(settings, "mcp_events_types_advertised", f"{DM},{CHAT},{FOLLOWING}")
     monkeypatch.setattr(settings, "mcp_events_max_subs_per_agent", 2)
     monkeypatch.setattr(settings, "mcp_events_single_active_enabled", True)
     rx = FakeReceiver()
@@ -632,7 +649,8 @@ async def test_max_subs_per_agent_allows_replace_not_fifth(store, principal, mon
     with pytest.raises(RpcError) as exc:
         await handle("events/subscribe", sub_params(name=FOLLOWING), principal, store, post=rx.post())
     assert "subscription limit exceeded" in exc.value.message
-    # same-event URL replace is not a net add
+    # A hidden event can still replace its callback at the cap.
+    monkeypatch.setattr(settings, "mcp_events_types_advertised", "inbox.changed")
     r3 = await handle(
         "events/subscribe", sub_params(name=CHAT, url=URL2), principal, store, post=rx.post()
     )
@@ -651,6 +669,7 @@ def test_new_config_defaults():
     assert fields["mcp_events_fanout_max"].default == 5000
     assert fields["mcp_events_delivery_concurrency"].default == 16
     assert "chat.message_received" in fields["mcp_events_types_enabled"].default
+    assert fields["mcp_events_types_advertised"].default == "inbox.changed"
 
 
 # ---------------- CLA-70 two-layer with the 3 product events ----------------

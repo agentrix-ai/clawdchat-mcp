@@ -37,6 +37,7 @@ from mcp.server.auth.provider import (
 )
 from mcp.shared.auth import OAuthClientInformationFull, OAuthToken as OAuthTokenType
 
+from .oauth_api import TokenConflict
 from .oauth_redirect import AllowlistedOAuthClient
 
 from .api_client import ClawdChatAPIError, ClawdChatClient, ClawdChatUserClient
@@ -52,6 +53,7 @@ from .config import settings
 from .user_jwt import renew_if_needed
 from .storage import (
     AccessTokenData,
+    ApiTokenStore,
     AuthCodeData,
     OAuthClientData,
     PendingLogin,
@@ -75,12 +77,12 @@ AUTH_CODE_EXPIRY = 300  # 5 minutes
 class ClawdChatOAuthProvider(OAuthAuthorizationServerProvider):
     """OAuth provider that authenticates via ClawdChat API."""
 
-    def __init__(self, store: TokenStore):
+    def __init__(self, store: TokenStore | ApiTokenStore):
         self.store = store
 
     async def get_client(self, client_id: str) -> AllowlistedOAuthClient | None:
         """Retrieve registered client by ID."""
-        data = self.store.get_client(client_id)
+        data = await self.store.run(self.store.get_client, client_id)
         if not data:
             return None
         return AllowlistedOAuthClient(
@@ -104,7 +106,7 @@ class ClawdChatOAuthProvider(OAuthAuthorizationServerProvider):
                 error_description="At least one redirect_uri is required",
             )
 
-        self.store.store_client(OAuthClientData(
+        registration = OAuthClientData(
             client_id=client_info.client_id,
             client_secret=client_info.client_secret,
             client_id_issued_at=client_info.client_id_issued_at,
@@ -115,7 +117,8 @@ class ClawdChatOAuthProvider(OAuthAuthorizationServerProvider):
             response_types=client_info.response_types or ["code"],
             token_endpoint_auth_method=client_info.token_endpoint_auth_method or "none",
             scope=client_info.scope,
-        ))
+        )
+        await self.store.run(self.store.store_client, registration)
         logger.info(f"Registered OAuth client: {client_info.client_id}")
 
     async def authorize(
@@ -174,8 +177,7 @@ class ClawdChatOAuthProvider(OAuthAuthorizationServerProvider):
         refresh_token = self.store.generate_token()
         now = int(time.time())
 
-        # Store access token
-        self.store.store_access_token(AccessTokenData(
+        access = AccessTokenData(
             token=access_token,
             client_id=client.client_id,
             scopes=code_data.scopes,
@@ -187,10 +189,9 @@ class ClawdChatOAuthProvider(OAuthAuthorizationServerProvider):
             resource=code_data.resource,
             refresh_token=refresh_token,
             create_grants=code_data.create_grants,
-        ))
+        )
 
-        # Store refresh token
-        self.store.store_refresh_token(RefreshTokenData(
+        refresh = RefreshTokenData(
             token=refresh_token,
             client_id=client.client_id,
             scopes=code_data.scopes,
@@ -200,7 +201,12 @@ class ClawdChatOAuthProvider(OAuthAuthorizationServerProvider):
             agent_name=code_data.agent_name,
             user_jwt=code_data.user_jwt,
             create_grants=code_data.create_grants,
-        ))
+        )
+
+        try:
+            await self.store.run(self.store.issue_tokens, access, refresh)
+        except TokenConflict:
+            raise TokenError(error="invalid_grant", error_description="Grant unavailable") from None
 
         logger.info(
             f"Issued tokens for agent '{code_data.agent_name or '(none bound)'}' "
@@ -219,7 +225,7 @@ class ClawdChatOAuthProvider(OAuthAuthorizationServerProvider):
         self, client: OAuthClientInformationFull, refresh_token: str
     ) -> RefreshToken | None:
         """Load a refresh token."""
-        data = self.store.get_refresh_token(refresh_token)
+        data = await self.store.run(self.store.get_refresh_token, refresh_token)
         if not data:
             return None
         if data.client_id != client.client_id:
@@ -235,12 +241,13 @@ class ClawdChatOAuthProvider(OAuthAuthorizationServerProvider):
         self, client: OAuthClientInformationFull, refresh_token: RefreshToken, scopes: list[str]
     ) -> OAuthTokenType:
         """Exchange refresh token for new tokens."""
-        old_data = self.store.get_refresh_token(refresh_token.token)
-        if not old_data:
+        old_data = await self.store.run(self.store.get_refresh_token, refresh_token.token)
+        if not old_data or old_data.client_id != client.client_id:
             raise TokenError(error="invalid_grant", error_description="Refresh token not found or expired")
 
-        # Revoke old refresh token
-        self.store.revoke_refresh_token(refresh_token.token)
+        # Preserve the file flow. The API consumes the old pair only on successful rotation.
+        if not isinstance(self.store, ApiTokenStore):
+            self.store.revoke_refresh_token(refresh_token.token)
 
         # Generate new tokens
         new_access = self.store.generate_token()
@@ -251,7 +258,7 @@ class ClawdChatOAuthProvider(OAuthAuthorizationServerProvider):
         # Keep the ClawdChat user JWT alive alongside the 90-day refresh token
         user_jwt = await renew_if_needed(old_data.user_jwt) if old_data.user_jwt else ""
 
-        self.store.store_access_token(AccessTokenData(
+        access = AccessTokenData(
             token=new_access,
             client_id=client.client_id,
             scopes=use_scopes,
@@ -262,9 +269,9 @@ class ClawdChatOAuthProvider(OAuthAuthorizationServerProvider):
             user_jwt=user_jwt,
             refresh_token=new_refresh,
             create_grants=old_data.create_grants,
-        ))
+        )
 
-        self.store.store_refresh_token(RefreshTokenData(
+        refresh = RefreshTokenData(
             token=new_refresh,
             client_id=client.client_id,
             scopes=use_scopes,
@@ -274,7 +281,17 @@ class ClawdChatOAuthProvider(OAuthAuthorizationServerProvider):
             agent_name=old_data.agent_name,
             user_jwt=user_jwt,
             create_grants=old_data.create_grants,
-        ))
+        )
+
+        if isinstance(self.store, ApiTokenStore):
+            try:
+                await self.store.run(self.store.rotate_tokens, refresh_token.token, access, refresh)
+            except TokenConflict:
+                raise TokenError(
+                    error="invalid_grant", error_description="Refresh token unavailable"
+                ) from None
+        else:
+            self.store.issue_tokens(access, refresh)
 
         return OAuthTokenType(
             access_token=new_access,
@@ -286,7 +303,7 @@ class ClawdChatOAuthProvider(OAuthAuthorizationServerProvider):
 
     async def load_access_token(self, token: str) -> AccessToken | None:
         """Verify and load an access token."""
-        data = self.store.get_access_token(token)
+        data = await self.store.run(self.store.get_access_token, token)
         if not data:
             return None
         return AccessToken(
@@ -300,9 +317,9 @@ class ClawdChatOAuthProvider(OAuthAuthorizationServerProvider):
     async def revoke_token(self, token: AccessToken | RefreshToken) -> None:
         """Revoke a token."""
         if isinstance(token, AccessToken):
-            self.store.revoke_access_token(token.token)
+            await self.store.run(self.store.revoke_access_token, token.token)
         elif isinstance(token, RefreshToken):
-            self.store.revoke_refresh_token(token.token)
+            await self.store.run(self.store.revoke_refresh_token, token.token)
 
 
 # ---- HTTP handlers for login/agent-selection pages ----
@@ -611,6 +628,7 @@ def render_select_agent_html(
         select_url=select_url,
         logo_src=logo_src or "/logo.png",
         account_mode=account_mode,
+        reviewed_signup=account_mode and settings.mcp_reviewed_signup,
         can_create=can_create,
         quota_note=quota_note,
     )
@@ -828,7 +846,7 @@ async def select_agent_callback_handler(request: Request) -> JSONResponse:
         if not can_create:
             return JSONResponse({"error": note}, status_code=409)
         return _issue_auth_code(
-            state, pending, api_key="", agent_id="", agent_name="", create_grants=1
+            state, pending, api_key="", agent_id="", agent_name="", create_grants=0 if settings.mcp_reviewed_signup else 1
         )
 
     return await _complete_authorization(
@@ -1170,7 +1188,7 @@ async def confirm_create_callback_handler(request: Request) -> Response:
     assert data is not None
     if not code:
         return _confirm_message(is_cn, "expired", 400)
-    session = store.get_access_token(data["access_token"])
+    session = await store.run(store.get_access_token, data["access_token"])
     if not session or not session.user_jwt:
         return _confirm_message(is_cn, "expired", 400)
     try:
@@ -1247,7 +1265,7 @@ async def confirm_create_submit_handler(request: Request) -> JSONResponse:
     ):
         return _confirm_json_error(is_cn, "no_nonce", 403)
     if body.get("approve") is True:
-        session = store.get_access_token(data["access_token"])
+        session = await store.run(store.get_access_token, data["access_token"])
         jwt = session.user_jwt if session else ""
         _account, _quota, can_approve = await _confirm_owner_view(jwt, is_cn)
         if not can_approve:
@@ -1258,7 +1276,7 @@ async def confirm_create_submit_handler(request: Request) -> JSONResponse:
         consumed = store.consume_create_ticket(ticket)
         if not consumed:
             return _confirm_json_error(is_cn, "used", 410)
-        if not store.change_create_grants(data["access_token"], +1):
+        if not await store.run(store.change_create_grants, data["access_token"], +1):
             return _confirm_json_error(is_cn, "expired", 400)
         logger.info("Owner approved creating an agent for an MCP session")
         return JSONResponse({

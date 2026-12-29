@@ -140,3 +140,46 @@ def test_proxy_setting_only_used_by_webhook_client():
         if "mcp_events_webhook_proxy" in p.read_text(encoding="utf-8")
     )
     assert users == ["config.py", "events/delivery.py"]
+
+
+@pytest.mark.parametrize(
+    "host,proxied",
+    [
+        ("EXAMPLE.com", True),
+        ("one.two.example.com", True),
+        ("other.org", True),
+        ("notexample.com", False),
+        ("example.com.evil.test", False),
+        ("third.test", False),
+    ],
+)
+async def test_scoped_proxy(monkeypatch, host, proxied):
+    monkeypatch.setattr(settings, "mcp_events_webhook_proxy", PROXY)
+    monkeypatch.setattr(settings, "mcp_events_webhook_proxy_hosts", " Example.COM, ,other.org ")
+    seen = []
+
+    def handler(req):
+        seen.append(req)
+        return httpx.Response(403)
+
+    built = _capture(monkeypatch, handler)
+    monkeypatch.setattr(httpx, "AsyncHTTPTransport", lambda: httpx.MockTransport(handler))
+    res = await delivery.safe_post(f"https://{host}/example.com", b"{}", {})
+    assert res.status == 403 and len(seen) == 1
+    assert built == ([PROXY] if proxied else [])
+    assert seen[0].url.host == (host.lower() if proxied else "93.184.216.34")
+    assert seen[0].headers["host"] == host.lower()
+
+
+@pytest.mark.parametrize("scope", ["example.com", "elsewhere.test"])
+async def test_scoped_proxy_validates_both_paths(monkeypatch, scope):
+    monkeypatch.setattr(settings, "mcp_events_webhook_proxy", PROXY)
+    monkeypatch.setattr(settings, "mcp_events_webhook_proxy_hosts", scope)
+
+    async def mixed(host, port):
+        return ["93.184.216.34", "169.254.169.254"]
+
+    monkeypatch.setattr(safety, "resolve_ips", mixed)
+    built = _capture(monkeypatch, lambda r: httpx.Response(200))
+    assert (await delivery.safe_post(URL, b"{}", {})).error.startswith("unsafe_url")
+    assert not built

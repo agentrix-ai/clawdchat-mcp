@@ -124,7 +124,11 @@ def parse_webhook_url(url: str) -> tuple[str, int, str]:
     if not url or not str(url).strip():
         raise UnsafeWebhookURL("empty url")
     raw = str(url).strip()
-    parts = urlsplit(raw)
+    try:
+        parts = urlsplit(raw)
+        target = httpx.URL(raw)
+    except (ValueError, httpx.InvalidURL) as exc:
+        raise UnsafeWebhookURL("invalid URL") from exc
     if parts.scheme.lower() != "https":
         raise UnsafeWebhookURL("scheme is not https")
     if parts.username is not None or parts.password is not None:
@@ -133,6 +137,8 @@ def parse_webhook_url(url: str) -> tuple[str, int, str]:
     if not hostname:
         raise UnsafeWebhookURL("missing hostname")
     hostname = _idna_host(hostname)
+    if target.raw_host.decode("ascii").lower() != hostname.lower():
+        raise UnsafeWebhookURL("ambiguous hostname")
     try:
         parsed_port = parts.port
     except ValueError as exc:

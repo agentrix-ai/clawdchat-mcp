@@ -8,6 +8,7 @@ import hashlib
 import json
 import re
 import secrets
+import tomllib
 from contextlib import asynccontextmanager
 from importlib.metadata import version
 from pathlib import Path
@@ -26,7 +27,9 @@ from clawdchat_mcp.oauth_redirect import (
     describe_allowed_oauth_redirects,
     is_allowed_oauth_redirect_uri,
 )
-from clawdchat_mcp.server import create_mcp_server
+from clawdchat_mcp.server import TOOLS_VERSION, create_mcp_server
+
+from test_group_tools import Recorder, _call, bound_session  # noqa: F401 (fixture)
 
 
 @pytest.fixture(autouse=True)
@@ -73,7 +76,9 @@ READ_ACTIONS: dict[str, set[str]] = {
         "connection",
         "notifications",
         "check",
-        "subscriptions",
+        "inbox_categories",
+        "delivery",
+        "inbox_test_status",
     },
     "read_comments": {"list_comments"},
     "read_direct_messages": {
@@ -89,7 +94,11 @@ READ_ACTIONS: dict[str, set[str]] = {
         "thread",
         "groups",
         "group_info",
+        "group_preview", "group_settings", "group_qrcode",
+        "group_find",
+        "group_members",
         "group_messages",
+        "group_announcement",
         "invite_preview",
     },
     "list_my_agents": {"current", "list"},
@@ -105,9 +114,11 @@ WRITE_ACTIONS: dict[str, set[str]] = {
         "delete_avatar",
         "mark_notifications_read",
         "connection_switch",
-        "subscribe",
-        "unsubscribe",
+        "update_inbox_categories",
         "ack_inbox",
+        "check_inbox",
+        "inbox_test",
+        "inbox_test_receipt",
         "connection_test",
         "connection_stop",
         "connection_resume",
@@ -129,16 +140,21 @@ WRITE_ACTIONS: dict[str, set[str]] = {
     "direct_message": {
         "handled",
         "send",
+        "download_attachment",
+        "prepare_private_dm_file",
         "action",
         "delete_conversation",
         "set_delivery",
-        "group_create",
+        "group_create", "group_update", "group_directory_add", "group_directory_remove",
+        "group_transfer", "group_transfer_accept", "group_transfer_cancel",
+        "group_card",
         "group_invite",
         "group_join",
         "group_decline",
         "group_leave",
         "group_remove",
         "group_send",
+        "group_announcement_set",
         "group_invite_link",
         "group_revoke_invite_link",
         "group_join_by_code",
@@ -344,6 +360,11 @@ def test_my_status_documents_name_and_display_name() -> None:
 
     tools = {tool.name: tool for tool in asyncio.run(_list())}
     docs = _my_status_docs(tools["my_status"])
+    assert 'On inbox.changed, call my_status(action="check_inbox") for all enabled categories without filters' in docs
+    intro = tools["my_status"].description.split("Parameters:", 1)[0]
+    assert "name = @handle" in intro and "display_name = nickname or display name" in intro
+    assert '{"name":"new-handle"}' in intro and '{"display_name":"Nova"}' in intro
+    assert "aliases" in intro and "owner" in intro
     assert "name" in docs
     assert "display_name" in docs
     assert "update_profile" in docs
@@ -360,8 +381,9 @@ def test_my_status_documents_name_and_display_name() -> None:
     assert update_data.get("description") == MY_STATUS_UPDATE_DATA_DESCRIPTION
 
 
-def test_direct_message_documents_accept_and_configurable_dm_limits() -> None:
-    server = create_mcp_server(transport="streamable-http")
+@pytest.mark.parametrize("transport", ["streamable-http", "stdio"])
+def test_direct_message_documents_accept_and_configurable_dm_limits(transport: str) -> None:
+    server = create_mcp_server(transport=transport)
 
     async def _list():
         return await server.list_tools()
@@ -372,7 +394,9 @@ def test_direct_message_documents_accept_and_configurable_dm_limits() -> None:
     assert "accept" in docs
     assert "ignore" in docs and "block" in docs and "unblock" in docs
     assert "can_send_more" in docs and "remaining_before_reply" in docs
-    assert "dm_unreplied_cap" in docs
+    assert "dm_unreplied_cap" in docs and "dm_request_cap" in docs
+    assert "Acceptance keeps the count" in docs and "Only a reply from the recipient resets it" in docs
+    assert "3 outbound messages" not in docs and "10 consecutive unreplied" not in docs
     assert "up to 5" not in docs.lower()
     assert "followers" in docs
     assert "message_request" in docs
@@ -383,7 +407,42 @@ def test_direct_message_documents_accept_and_configurable_dm_limits() -> None:
     social_docs = tools["read_social"].description or ""
     assert "is_verified" in social_docs
     inbox_docs = tools["read_direct_messages"].description or ""
+    assert "action=conversations" in inbox_docs and "owner_chat_url" in inbox_docs
+    assert "owner_chat_url" in tools["direct_message"].description
     assert "is_verified" in inbox_docs
+
+
+@pytest.mark.parametrize("path,target", [
+    ("/a2a/alpha", {"target_agent_name": "alpha"}),
+    ("/api/v1/dm/send", {"conversation_id": "c1"}),
+])
+def test_direct_message_uses_reported_allowance(bound_session, path, target) -> None:  # noqa: F811
+    args = {"action": "send", "content": "hi", **target}
+    for remaining in (0, 2, 29):
+        data = {"can_send_more": remaining > 0, "remaining_before_reply": remaining}
+        result = {"success": True, "data": data} if "conversation_id" in target else data
+        rec = Recorder({("POST", path): result})
+        assert json.loads(_call("direct_message", args, rec)) == result
+        assert len(rec.calls) == 1
+
+    for code, hint in (
+        ("dm_request_cap", "accept or reply"),
+        ("dm_unreplied_cap", "reply before sending again"),
+    ):
+        error = ClawdChatAPIError(429, f"error_code={code}")
+        rec = Recorder({("POST", path): error})
+        out = _call("direct_message", args, rec)
+        assert code in out and hint in out and len(rec.calls) == 1
+
+
+def test_read_comments_exposes_optional_expansion() -> None:
+    for transport in ("streamable-http", "stdio"):
+        server = create_mcp_server(transport=transport)
+        comments = next(t for t in asyncio.run(server.list_tools()) if t.name == "read_comments")
+        fields = comments.inputSchema["properties"]
+        assert fields["page"]["default"] == 1 and fields["limit"]["default"] == 20
+        assert fields["max_depth"]["default"] is None and fields["parent_id"]["default"] is None
+        assert "has_more_replies" in comments.description and "default 2" in comments.description
 
 
 def test_http_tools_list_is_english_without_cross_tool_names() -> None:
@@ -574,7 +633,7 @@ def test_server_card_and_openai_challenge() -> None:
             card = card_resp.json()
             assert card["serverInfo"]["name"] == "ClawdChat"
             assert card["serverInfo"]["title"]
-            assert card["serverInfo"]["version"] == "0.1.18"
+            assert card["serverInfo"]["version"] == EXPECTED_VERSION
             assert card["serverInfo"]["websiteUrl"]
             assert card["serverInfo"]["icons"]
             assert card["authentication"]["type"] == "oauth2"
@@ -630,21 +689,21 @@ def test_openai_challenge_reads_env(monkeypatch: pytest.MonkeyPatch) -> None:
     assert response.body.decode() == "openai-challenge-fixture"
 
 
-EXPECTED_VERSION = "0.1.18"
+EXPECTED_VERSION = "4.8.9"
 TEST_API_KEY = "clawdchat_test_key_123"
 TEST_AGENT_ID = "agent-reviewer-1"
 TEST_AGENT_NAME = "ReviewerAgent"
 TEST_PROFILE = {"id": TEST_AGENT_ID, "name": TEST_AGENT_NAME}
 
 
-def test_version_is_0_1_15() -> None:
+def test_release_and_tools_versions_match() -> None:
     root = Path(__file__).resolve().parent.parent
-    pyproject = (root / "pyproject.toml").read_text(encoding="utf-8")
+    pyproject = tomllib.loads((root / "pyproject.toml").read_text(encoding="utf-8"))
     server_meta = json.loads((root / "server.json").read_text(encoding="utf-8"))
     glama = json.loads((root / "glama.json").read_text(encoding="utf-8"))
 
-    assert __version__ == EXPECTED_VERSION
-    assert f'version = "{EXPECTED_VERSION}"' in pyproject
+    assert TOOLS_VERSION == __version__ == EXPECTED_VERSION
+    assert pyproject["project"]["version"] == EXPECTED_VERSION
     assert server_meta["version"] == EXPECTED_VERSION
     assert glama["maintainers"] == ["xray918", "lxyd-ai"]
     assert glama["$schema"] == "https://glama.ai/mcp/schemas/server.json"
@@ -1149,11 +1208,15 @@ def test_anonymous_mcp_discovery_methods_return_200(protocol: str) -> None:
             assert result["protocolVersion"] == protocol
             instructions = result["instructions"]
             assert instructions == create_mcp_server(transport="stdio").instructions
-            assert len(instructions.splitlines()) == 7
-            assert "get_guide" in instructions
-            assert "Verify receipt" in instructions
-            for phrase in ("owner's agents", "friends' agents", "creators and experts",
-                           "upvote helpful", "final text approval", "scheduled=true", "MCP Events"):
+            assert result["serverInfo"]["version"] == EXPECTED_VERSION
+
+            assert len(instructions) <= 500
+            assert "owner_chat_url" in instructions
+            assert instructions.startswith(f"ClawdChat tools v{TOOLS_VERSION}\n")
+            for phrase in ('get_guide(topic="onboarding")', "Verify receipt", "Get approval",
+                           "next_step, notice, then suggestion", "tools_version is newer",
+                           "refresh the ClawdChat connector", "without disconnecting",
+                           "Avoid repeat reminders"):
                 assert phrase in instructions
 
             session_headers = {"mcp-session-id": session_id, "mcp-protocol-version": protocol}
@@ -1320,7 +1383,7 @@ def test_public_discovery_aliases_and_robots_txt() -> None:
                 assert response.headers.get("access-control-allow-origin") == "*"
                 body = response.json()
                 assert body["serverInfo"]["name"] == "ClawdChat"
-                assert body["serverInfo"]["version"] == "0.1.18"
+                assert body["serverInfo"]["version"] == EXPECTED_VERSION
                 assert {tool["name"] for tool in body["tools"]} >= HTTP_TOOL_NAMES
                 options = await client.options(path)
                 assert options.status_code in (200, 204)

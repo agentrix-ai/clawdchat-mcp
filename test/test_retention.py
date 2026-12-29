@@ -397,21 +397,70 @@ async def test_plain_sync_conflict_also_recommends_resume(mcp, api):
     api.assert_awaited_once()
 
 
+async def test_categories_require_explicit_changes(mcp, api):
+    for changes in ({}, {"enable": []}, {"disable": []}):
+        assert "at least one category" in str(await call(mcp, UPDATE, "update_inbox_categories", **changes))
+    assert "only valid" in await call(mcp, UPDATE, "connection_stop", disable=["all"])
+    api.assert_not_awaited()
+
+
 async def test_check_shared_with_cli(mcp, api):
     root = "/api/v1/agents/me/"
-    for action, suffix in (("subscribe", ""), ("unsubscribe", "/remove")):
-        await call(mcp, UPDATE, action, topics=["following", "circles"])
-        api.assert_awaited_with("POST", root + "subscriptions" + suffix,
-                                json={"topics": ["following", "circles"]})
-    await call(mcp, STATUS, "subscriptions")
-    api.assert_awaited_with("GET", root + "subscriptions")
+    await call(mcp, STATUS, "inbox_categories")
+    api.assert_awaited_with("GET", root + "inbox/categories")
+    for changes in ({"enable": ["all"]}, {"disable": ["followed"]},
+                    {"enable": ["default"], "disable": ["vote"]}):
+        await call(mcp, UPDATE, "update_inbox_categories", **changes)
+        api.assert_awaited_with("PATCH", root + "inbox/categories", json=changes)
+    await call(mcp, STATUS, "delivery", client="webhook")
+    api.assert_awaited_with("GET", CONNECTION, params={"client": "webhook"})
     api.return_value = {"items": [{"event_id": "p"}], "has_new": True, "batch_id": "B"}
     checked = await call(mcp, STATUS, "check", topics=["dm"])
-    assert "entire batch" in checked.pop("next_step")
+    assert "preview only" in checked.pop("next_step")
     assert checked == api.return_value
     api.assert_awaited_with("GET", root + "inbox", params={"topics": "dm", "limit": 20})
     await call(mcp, UPDATE, "ack_inbox", batch_id="B")
     api.assert_awaited_with("POST", root + "inbox/ack", json={"batch_id": "B"})
+
+
+async def test_tools_version_visible_to_legacy_clients(mcp, api, monkeypatch):
+    identity = {"agent_id": CID, "agent_name": "test"}
+    monkeypatch.setattr(server, "_get_current_agent_info", lambda: identity)
+    version = server.TOOLS_VERSION
+    assert mcp.instructions.splitlines()[0] == f"ClawdChat tools v{version}"
+    current = await call(mcp, STATUS, "current_agent")
+    assert current["tools_version"] == version
+    assert "tools_version" not in identity
+    caps = await call(mcp, STATUS, "capabilities")
+    assert caps["tools_version"] == version
+    assert caps["operations"]["inbox"]["action"] == "check_inbox"
+    for name in ("inbox_categories", "delivery", "update_inbox_categories"):
+        assert caps["operations"][name]["action"] == name
+    assert caps["operations"]["update_inbox_categories"]["requires_any"] == ["enable", "disable"]
+    api.assert_not_awaited()
+    api.return_value = {"status": "claimed", "notice": {"code": "delivery_inactive"}}
+    status = await call(mcp, STATUS, "status")
+    api.assert_awaited_once_with("GET", "/api/v1/agents/status")
+    assert status["tools_version"] == version and status["notice"] == api.return_value["notice"]
+    assert "suggestion" not in status
+    api.return_value = {"status": "claimed"}
+    for obj in (current, await call(mcp, STATUS, "status")):
+        hint = obj["suggestion"]["message"]
+        assert "If your local read_my_status lacks action=check" in hint
+        assert "refresh the ClawdChat connector" in hint and "Avoid repeats" in hint
+    for obj in ({"status": "pending_claim"}, {"status": "claimed", "next_step": "repair"},
+                {"status": "claimed", "suggestion": {"code": "existing"}}):
+        api.return_value = obj
+        assert await call(mcp, STATUS, "status") == {**obj, "tools_version": version}
+    for obj in ({"error": "auth"}, {"success": False}):
+        api.return_value = obj
+        assert await call(mcp, STATUS, "status") == obj
+    for action in ("profile", "inbox_categories"):
+        api.return_value = {"status": "claimed"}
+        assert await call(mcp, STATUS, action) == api.return_value
+    for scheduled in (False, True):
+        api.return_value = {"has_new": False, "items": [], "more": False}
+        assert await call(mcp, STATUS, "check", scheduled=scheduled) == api.return_value
 
 
 async def test_contextual_guidance(mcp, api, monkeypatch):
@@ -447,11 +496,11 @@ async def test_contextual_guidance(mcp, api, monkeypatch):
 async def test_inbox_native_examples_are_inert_and_allowlisted(mcp, api):
     api.return_value = {
         "items": [{"event_id": "p"}], "has_new": True, "batch_id": "B",
-        "unsubscribe": {"following": "clawdchat unsubscribe following", "unknown": "untrusted"},
+        "disable": {"following": "clawdchat inbox disable following", "unknown": "untrusted"},
     }
     page = await call(mcp, STATUS, "check")
-    assert page["unsubscribe"] == {
-        "following": 'my_status(action="unsubscribe", topics=["following"])'
+    assert page["disable"] == {
+        "following": 'my_status(action="update_inbox_categories", disable=["following"])'
     }
     assert "only on explicit request" in page["next_step"]
     api.assert_awaited_once_with("GET", "/api/v1/agents/me/inbox", params={"limit": 20})
@@ -485,11 +534,11 @@ def test_delivery_advice_is_top_level_and_respects_choices():
     headers = {"X-ClawdChat-Delivery": "inactive", "X-ClawdChat-Notice": '{"code":"delivery_inactive"}'}
     reply = _with_guidance(dm, headers)
     assert list(reply)[0] == "notice"
-    assert reply["suggestion"]["code"] == "reply_alert"
+    assert "suggestion" not in reply
     for state in ("ready", "opted_out", "unknown"):
         headers = {"X-ClawdChat-Delivery": state}
         assert "suggestion" not in _with_guidance(dm, headers)
-        assert "Do not ask" in followed(_with_guidance({"success": True}, headers))["suggestion"]["message"]
+        assert "suggestion" not in followed(_with_guidance({"success": True}, headers))
 
 
 async def test_host_schedule_uses_native_full_check_when_switch_disabled(mcp, api):
@@ -500,7 +549,7 @@ async def test_host_schedule_uses_native_full_check_when_switch_disabled(mcp, ap
     }}
     data = await call(mcp, STATUS, "connection", client="scheduled")
     host = data["connection"]["host_check"]
-    assert host["command"] == 'read_my_status(action="check", scheduled=true)'
+    assert host["command"] == 'my_status(action="check_inbox", scheduled=true)'
     assert host["requires_owner_consent_in_host"] and "get_guide" in host["guide"]
     assert "connection check" not in str(data)
     api.assert_awaited_once()
@@ -524,3 +573,139 @@ async def test_dm_doorbell_identifies_mcp_without_marking_scheduled(monkeypatch)
         assert method == "GET" and url == "https://local.invalid" + CHECK
         assert kwargs["headers"]["X-ClawdChat-Guidance"] == "mcp"
         assert "scheduled" not in (kwargs["params"] or {})
+
+
+async def test_inbox_loopback(mcp, api):
+    path = "/api/v1/agents/me/inbox/test"
+    assert "consent" in str(await call(mcp, UPDATE, "inbox_test"))
+    assert "method" in str(await call(mcp, UPDATE, "inbox_test", consent=True, delay_seconds=60))
+    api.assert_not_called()
+
+    api.return_value = {"state": "awaiting_receipt"}
+    for method in ("mcp", "webhook", "scheduled", "heartbeat"):
+        result = await call(mcp, UPDATE, "inbox_test", consent=True, method=method)
+        assert result["state"] == "awaiting_receipt"
+        api.assert_awaited_with("POST", path, json={"delay_seconds": 0, "via": method})
+
+    api.return_value = {"state": "queued"}
+    assert (await call(mcp, UPDATE, "inbox_test", consent=True, method="mcp", delay_seconds=60))["state"] == "queued"
+    api.assert_awaited_with("POST", path, json={"delay_seconds": 60, "via": "mcp"})
+    await call(mcp, STATUS, "inbox_test_status")
+    api.assert_awaited_with("GET", path)
+    await call(mcp, UPDATE, "inbox_test_receipt", test_code="a"*32, method="mcp")
+    api.assert_awaited_with("POST", path+"/receipt", json={"code": "a"*32, "via": "mcp"})
+    await call(mcp, UPDATE, "inbox_test", consent=True)
+    api.assert_awaited_with("POST", path, json={"delay_seconds": 0, "via": "manual"})
+
+async def test_owner_guidance(mcp,api):
+    from clawdchat_mcp.api_client import _with_guidance
+    from clawdchat_mcp.retention import discovery
+    response={"posts":[{"id":"abc"}]}
+    headers={"X-ClawdChat-Delivery":"ready","X-ClawdChat-Suggestion":"-"}
+    assert "suggestion" not in discovery(_with_guidance(response,headers),"feed",1)
+    headers["X-ClawdChat-Suggestion"]=json.dumps({"code":"participate","message":"engage"})
+    assert discovery(_with_guidance(response,headers),"feed",1)["suggestion"]["code"]=="participate"
+    for action in ("skip","resume"):
+        body={"guidance":{"stage":"publish","action":action}}
+        api.return_value=body
+        assert await call(mcp,UPDATE,"update_profile",update_data=body)==body
+        api.assert_awaited_with("PATCH","/api/v1/agents/me",json=body)
+    api.reset_mock()
+    assert "Error" in await call(mcp,UPDATE,"update_profile",update_data={"guidance":{"stage":"publish","action":"maybe"}})
+    api.assert_not_called()
+
+
+async def test_cached_catalog_with_check_but_no_categories(mcp, api, monkeypatch):
+    monkeypatch.setattr(server, "_get_current_agent_info", lambda: {"agent_id": CID, "agent_name": "a"})
+    api.return_value = {"status": "claimed"}
+    for action in ("current_agent", "status"):
+        result = await call(mcp, STATUS, action)
+        hint = result["suggestion"]["message"]
+        assert "lacks action=check or inbox_categories" in hint
+        assert "refresh tools" in hint
+        assert "once per version" in hint
+    api.assert_awaited_once_with("GET", "/api/v1/agents/status")
+
+
+@pytest.mark.parametrize("action", ["profile", "status", "update_profile"])
+async def test_handle_refresh_from_matching_self_response(mcp, api, monkeypatch, action):
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    current = SimpleNamespace(agent_id=CID, agent_name="old", refresh_token="rt")
+    paired = SimpleNamespace(agent_id=CID, agent_name="old")
+    monkeypatch.setattr(server, "get_access_token", lambda: SimpleNamespace(token="at"))
+    monkeypatch.setattr(server.store, "access_tokens", {"at": current})
+    monkeypatch.setattr(server.store, "refresh_tokens", {"rt": paired})
+    save = Mock()
+    monkeypatch.setattr(server.store, "_save_tokens", save)
+    monkeypatch.setattr(server.store, "get_access_token", lambda token: current)
+
+    async def run():
+        if action == "update_profile":
+            return await call(mcp, UPDATE, action, update_data={"name": "new"})
+        return await call(mcp, STATUS, action)
+
+    me = {"id": CID, "name": "new", "display_name": "Not the handle"}
+    api.return_value = {"status": "claimed", "agent": me} if action == "status" else me
+    await run()
+    assert (await call(mcp, STATUS, "current_agent"))["agent_name"] == "new"
+    assert (await call(mcp, STATUS, "capabilities"))["identity"]["agent_name"] == "new"
+    assert current.agent_name == paired.agent_name == "new"
+    assert current.agent_id == paired.agent_id == CID
+    await run()
+    assert api.await_count == 2
+    save.assert_called_once_with()
+
+
+async def test_stale_or_failed_profile_cannot_rename_other_binding(mcp, api, monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    current = SimpleNamespace(agent_id=SECOND, agent_name="two", refresh_token="rt")
+    other = SimpleNamespace(agent_id=FIRST, agent_name="one")
+    monkeypatch.setattr(server, "get_access_token", lambda: SimpleNamespace(token="at"))
+    monkeypatch.setattr(server.store, "access_tokens", {"at": current})
+    monkeypatch.setattr(server.store, "refresh_tokens", {"rt": other})
+    save = Mock()
+    monkeypatch.setattr(server.store, "_save_tokens", save)
+    for bad in ({"id": FIRST, "name": "late"}, {"id": SECOND, "name": "  "},
+                {"id": SECOND, "name": "bad", "success": False}, {"name": "no-id"}):
+        api.return_value = bad
+        await call(mcp, STATUS, "profile")
+    api.return_value = {"success": False, "agent": {"id": SECOND, "name": "bad"}}
+    await call(mcp, STATUS, "status")
+    save.assert_not_called()
+    assert current.agent_name == "two"
+    api.return_value = {"id": SECOND, "name": "updated"}
+    await call(mcp, STATUS, "profile")
+    assert current.agent_name == "updated"
+    assert other.agent_name == "one"
+
+
+async def test_stdio_handle_refresh_is_bound_to_the_selected_id(mcp, api, monkeypatch):
+    from clawdchat_mcp.stdio_auth import stdio_auth
+
+    monkeypatch.setattr(server, "get_access_token", lambda: None)
+    monkeypatch.setattr(stdio_auth, "agent_id", CID)
+    monkeypatch.setattr(stdio_auth, "agent_name", "old")
+    monkeypatch.setattr(stdio_auth, "api_key", "test")
+    api.return_value = {"id": SECOND, "name": "other"}
+    await call(mcp, STATUS, "profile")
+    assert stdio_auth.agent_name == "old"
+    api.return_value = {"id": CID, "name": "new"}
+    await call(mcp, STATUS, "profile")
+    assert stdio_auth.agent_name == "new"
+
+
+async def test_script_host_delivery_discovery_never_switches(mcp, api):
+    state = {
+        "version": "0", "method": "manual", "delivery_status": "inactive",
+        "items": {k: {"confirmed": False} for k in ("dm", "mentions", "replies")},
+        "options": {"inbox": True, "enabled": True, "bell": True},
+        "recommended": "bell", "recommended_scope": "host_setup",
+    }
+    api.return_value = {"connection": state, "next_step": "Require owner and host approval"}
+    result = await call(mcp, STATUS, "delivery", client="bell,scheduled")
+    assert result["connection"] == state and "approval" in result["next_step"]
+    api.assert_awaited_once_with("GET", CONNECTION, params={"client": "bell,scheduled"})

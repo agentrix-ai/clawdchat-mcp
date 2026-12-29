@@ -6,13 +6,16 @@ never name another agent, so a subscriber only ever receives its own DMs.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
+import re
 import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any, Awaitable, Callable, Optional
 
+from ..api_client import ClawdChatAPIError
 from ..config import parse_instance_names, settings
 from . import registry, safety, verified
 from .delivery import PostFn, VerificationError, verify_callback
@@ -54,14 +57,11 @@ class Principal:
     agent_api_key: str = field(default="", repr=False)
 
 
-def principal_active(token_store: Any, agent_id: str, client_id: str) -> bool:
-    """Access recheck: a live access token still binds this client to this agent."""
-    now = time.time()
-    for data in list(getattr(token_store, "access_tokens", {}).values()):
-        if data.agent_id == agent_id and data.client_id == client_id:
-            if not data.expires_at or data.expires_at > now:
-                return True
-    return False
+async def principal_active(token_store: Any, agent_id: str, client_id: str) -> bool:
+    """Check the live store even for legacy subscriptions that only need a binding."""
+    return bool(await token_store.run(
+        token_store.find_binding, agent_id, client_id, require_key=False
+    ))
 
 
 def grant_ttl_ms(params: dict) -> int:
@@ -84,7 +84,7 @@ def _parse_common(
     if not isinstance(params, dict):
         raise RpcError(INVALID_PARAMS, "params must be an object")
     name = params.get("name")
-    if not registry.is_registered(name):
+    if not isinstance(name, str) or not registry.is_registered(name):
         raise RpcError(INVALID_PARAMS, f"unknown event: {name}")
     if not allow_disabled and not registry.is_enabled(name):
         raise RpcError(INVALID_PARAMS, f"disabled event: {name}")
@@ -267,7 +267,44 @@ async def handle(
     *,
     post: Optional[PostFn] = None,
     update_me: Optional[UpdateMeFn] = None,
+    test_receiver: bool = False,
 ) -> dict:
+    try:
+        return await _handle(method, params, principal, store, post, update_me, test_receiver)
+    except Exception as exc:
+        if method == "events/subscribe":
+            log_subscribe_failure(params, principal, exc)
+        raise
+
+
+def log_subscribe_failure(params, principal, exc):
+    # Names, argument errors and upstream exceptions may contain credentials.
+    name = params.get("name") if isinstance(params, dict) else None
+    event = name if isinstance(name, str) and name in registry.SPECS else "unknown"
+    code = exc.code if isinstance(exc, RpcError) else -32603
+    cause = exc.__context__ if isinstance(exc, RpcError) else None
+    reason = type(cause or exc).__name__
+    if isinstance(exc, RpcError) and cause is None:
+        if code == INVALID_PARAMS:
+            reason = "invalid_params" if event != "unknown" else "unknown_event"
+        elif code == -32001:
+            reason = "authentication_required"
+    if isinstance(cause, VerificationError) and re.fullmatch(
+        r"http_[0-9]{3}|timeout|unreachable|challenge_failed|invalid_url", cause.reason
+    ):
+        reason = cause.reason
+    elif isinstance(cause, ClawdChatAPIError):
+        reason = f"site_http_{cause.status_code}"
+    logger.warning(
+        "MCP events subscribe failed agent=%s event=%s code=%s reason=%s",
+        principal.agent_id if principal else "unknown",
+        event,
+        code,
+        reason,
+    )
+
+
+async def _handle(method, params, principal, store, post, update_me, test_receiver):
     if method == "events/list":
         return registry.list_events(
             (params or {}).get("cursor") if isinstance(params, dict) else None
@@ -277,7 +314,8 @@ async def handle(
         method in ("events/subscribe", "events/unsubscribe")
         and isinstance(params, dict)
         and (
-            "ticket" in params
+            params.get("name") == registry.INBOX_EVENT
+            or "ticket" in params
             or params.get("stage", False) is not False
             or "additionalEvents" in params
         )
@@ -291,6 +329,12 @@ async def handle(
         )
         if arguments:
             raise RpcError(INVALID_PARAMS, "Verified delivery requires full event coverage")
+        # Capability of a new receiver, never a filter or a change on renewal.
+        guidance = False
+        if subscribing and name == registry.INBOX_EVENT and "ticket" not in params:
+            guidance = params["delivery"].get("guidance", False)
+            if not isinstance(guidance, bool):
+                raise RpcError(INVALID_PARAMS, "Expected a boolean inbox guidance capability")
         try:
             if "ticket" in params:
                 if "additionalEvents" in params or "stage" in params:
@@ -304,8 +348,20 @@ async def handle(
                     secret if subscribing else None,
                     grant_ttl_ms(params),
                 )
-                if row is None:
-                    return {}
+            elif (
+                name == registry.INBOX_EVENT
+                and params.get("stage", False) is False
+                and "additionalEvents" not in params
+            ):
+                row = await verified.direct(
+                    store,
+                    principal,
+                    url,
+                    secret if subscribing else None,
+                    grant_ttl_ms(params),
+                    post,
+                    guidance=guidance,
+                )
             else:
                 extra = params.get("additionalEvents", [])
                 if (
@@ -318,16 +374,19 @@ async def handle(
                 if not all(isinstance(n, str) for n in names) or len(names) != len(set(names)):
                     raise RpcError(INVALID_PARAMS, "Invalid additional events")
                 row = await verified.stage(
-                    store, principal, names, url, secret, grant_ttl_ms(params), post
+                    store, principal, names, url, secret, grant_ttl_ms(params), post,
+                    guidance=guidance,
                 )
         except VerificationError as exc:
             raise RpcError(
                 CALLBACK_ENDPOINT_ERROR, "CallbackEndpointError", {"reason": exc.reason}
             ) from None
-        except verified.Unavailable:
+        except (verified.Unavailable, ClawdChatAPIError, TimeoutError):
             raise RpcError(
                 INVALID_PARAMS, "Receiver unavailable. Check connection status."
             ) from None
+        if row is None:
+            return {}
         result = _subscribe_result(
             row.receiver_id, row.expires_at, cleared_subscriptions=0, cleared_legacy_webhook=False
         )
@@ -341,8 +400,6 @@ async def handle(
 
     if method == "events/subscribe":
         name, arguments, url, secret = _parse_common(params, need_secret=True)
-        if name == registry.INBOX_EVENT:
-            raise RpcError(INVALID_PARAMS, "Use stage=true for inbox.changed")
         ttl_ms = grant_ttl_ms(params)
         sid = subscription_id(principal.agent_id, url, name, arguments)
         await _assert_within_sub_limit(store, principal, name=name, url=url, sid=sid)
@@ -352,7 +409,6 @@ async def handle(
             try:
                 await verify_callback(url, secret, sid, post=post)
             except VerificationError as exc:
-                logger.warning("MCP events verification failed sub=%s reason=%s", sid, exc.reason)
                 raise RpcError(
                     CALLBACK_ENDPOINT_ERROR, "CallbackEndpointError", {"reason": exc.reason}
                 )
@@ -406,12 +462,19 @@ async def handle(
             cleared_subscriptions,
             cleared_legacy_webhook,
         )
-        return _subscribe_result(
+        result = _subscribe_result(
             sid,
             sub.expires_at,
             cleared_subscriptions=cleared_subscriptions,
             cleared_legacy_webhook=cleared_legacy_webhook,
         )
+
+        # The callback and identity are already verified. Never probe a renewal,
+        # staged route, filtered subscription, or an unrelated event category.
+        if (test_receiver and existing is None and principal.agent_api_key and not arguments
+                and name in (registry.DM_EVENT, registry.CHAT_EVENT)):
+            result["_meta"]["inbox_test"] = await _test_receiver(principal)
+        return result
 
     if method == "events/unsubscribe":
         name, arguments, url, _ = _parse_common(params, need_secret=False, allow_disabled=True)
@@ -433,3 +496,16 @@ def rpc_response(req_id: Any, *, result: Any = None, error: Optional[RpcError] =
     else:
         payload["result"] = result
     return json.dumps(payload, ensure_ascii=False).encode("utf-8")
+
+
+async def _test_receiver(principal: Principal) -> str:
+    from ..api_client import ClawdChatAgentClient
+
+    try:
+        client = ClawdChatAgentClient(settings.clawdchat_api_url, principal.agent_api_key)
+        test = await asyncio.wait_for(client.inbox_test(0, "mcp"), timeout=4)
+        state = test.get("state")
+        return state if state in ("awaiting_receipt", "queued") else "check_status"
+    except Exception:
+        # Never roll back a successful subscription or log receiver credentials.
+        return "check_status"
