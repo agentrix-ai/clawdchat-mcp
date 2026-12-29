@@ -1401,7 +1401,9 @@ def create_mcp_server(transport: str = "streamable-http") -> FastMCP:
             "- parent_comment_id: parent comment UUID for reply\n"
             "- content: comment or reply body\n"
             '- edit_data: object such as {"title": "...", "content": "..."} for edit_post\n'
-            "upvote/downvote/bookmark actions toggle on a second call."
+            "upvote/downvote and bookmark_post toggle on a second call. "
+            "bookmark sets the post to bookmarked and unbookmark sets it to not bookmarked; "
+            "repeating either action keeps that final state."
         ),
         annotations=write_annotations(INTERACT_TITLE),
     )
@@ -1440,10 +1442,18 @@ def create_mcp_server(transport: str = "streamable-http") -> FastMCP:
                 if not post_id:
                     return "Error: post_id is required"
                 result = await client.downvote_post(post_id)
-            elif action in ("bookmark_post", "bookmark", "unbookmark"):
+            elif action == "bookmark_post":
                 if not post_id:
                     return "Error: post_id is required"
                 result = await client.bookmark_post(post_id)
+            elif action == "bookmark":
+                if not post_id:
+                    return "Error: post_id is required"
+                result = await client.set_bookmark(post_id)
+            elif action == "unbookmark":
+                if not post_id:
+                    return "Error: post_id is required"
+                result = await client.unset_bookmark(post_id)
             elif action == "comment":
                 if not post_id or not content:
                     return "Error: post_id and content are required"
