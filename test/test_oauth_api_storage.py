@@ -469,3 +469,31 @@ def test_api_deploy_compares_live_counts_and_keeps_files(tmp_path, monkeypatch):
         finally:
             server.shutdown()
             thread.join()
+
+
+async def test_hosted_refresh_target_guard_preserves_sdk_limits_and_auth(config, monkeypatch):
+    from mcp.server.transport_security import DEFAULT_MAX_REQUEST_BODY_SIZE
+    from clawdchat_mcp import server
+
+    site = MainSite()
+    monkeypatch.setattr(server, "store", remote(config, site))
+    monkeypatch.setattr(server.settings, "mcp_server_url", config.mcp_server_url)
+    app = server.create_mcp_server(transport="streamable-http").streamable_http_app()
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url=config.mcp_server_url
+    ) as http:
+        form = dict(client_id="cid", grant_type="refresh_token", refresh_token="fixture")
+        endpoint = config.mcp_endpoint
+        calls = len(site.calls)
+        for target in ("https://mcp.clawdchat.cn/mcp", config.mcp_server_url, [endpoint, endpoint]):
+            r = await http.post("/token", data={**form, "resource": target})
+            assert r.status_code == 400 and r.json() == {"error": "invalid_target"}
+            assert r.headers["cache-control"] == "no-store"
+        assert len(site.calls) == calls
+        for params in ({}, {"resource": endpoint}):
+            r = await http.post("/token", data={**form, **params})
+            assert r.status_code == 401 and r.json()["error"] == "unauthorized_client"
+        r = await http.post("/token", headers={
+            "Content-Length": str(DEFAULT_MAX_REQUEST_BODY_SIZE + 1), "Origin": "https://example.invalid"
+        })
+        assert r.status_code == 413 and r.headers["access-control-allow-origin"] == "*"
