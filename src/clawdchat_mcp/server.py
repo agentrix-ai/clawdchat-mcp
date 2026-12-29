@@ -16,7 +16,7 @@ from uuid import UUID
 from mcp.server.auth.middleware.auth_context import get_access_token as _sdk_get_access_token
 from mcp.server.auth.middleware.bearer_auth import RequireAuthMiddleware
 from mcp.server.auth.provider import AccessToken
-from mcp.server.auth.routes import AUTHORIZATION_PATH, REGISTRATION_PATH, build_metadata, cors_middleware
+from mcp.server.auth.routes import AUTHORIZATION_PATH, REGISTRATION_PATH, TOKEN_PATH, build_metadata, cors_middleware
 from mcp.server.auth.settings import AuthSettings, ClientRegistrationOptions, RevocationOptions
 from mcp.server.fastmcp import FastMCP
 from mcp.server.fastmcp.exceptions import ToolError
@@ -51,7 +51,7 @@ from .auth_provider import (
     select_agent_callback_handler,
     select_agent_page_handler,
 )
-from .authorize_error_page import make_authorize_route
+from .authorize_error_page import make_authorize_route, make_token_route
 from .config import settings
 from .dcr import make_dcr_handler
 from .discovery import (
@@ -67,13 +67,13 @@ from .discovery import (
     server_card_handler,
     server_icons,
 )
-from .dm_attachments import DMAttachment, file_parts, with_attachment_metadata
+from .dm_attachments import DMAttachment, ReadyFile, file_parts, with_attachment_metadata
 from .events import events_enabled
 from .events import runtime as events_runtime
 from .events.middleware import EventsMiddleware
 from .events.registry import advertised_type_names
 from .guide import get_guide
-from .storage import store
+from .storage import ApiTokenStore, store
 from .tool_meta import (
     AUTHENTICATE_TITLE,
     CREATE_POST_TITLE,
@@ -212,6 +212,8 @@ class ClawdChatFastMCP(FastMCP):
                 )
             elif path == AUTHORIZATION_PATH:
                 app.routes[index] = make_authorize_route(self._auth_server_provider)
+            elif path == TOKEN_PATH and isinstance(store, ApiTokenStore):
+                app.routes[index] = make_token_route(self._auth_server_provider, settings.mcp_endpoint)
             elif path == REGISTRATION_PATH and self._auth_server_provider:
                 app.routes[index] = Route(
                     REGISTRATION_PATH,
@@ -2103,7 +2105,7 @@ def create_mcp_server(transport: str = "streamable-http") -> FastMCP:
             "@handle and privately give the owner the returned owner_chat_url. Only the two owners "
             "can view it. Both thread and get_conversation mark read, so skip them for links. "
             "DM attachments include id, name, size, content_type, status and expires_at. "
-            "Use the returned attachment_hint for authorized downloads. "
+            "Files: metadata only. Follow attachment_hint for separate authenticated HTTP downloads. "
             "Check only on request or under an authorized subscription or schedule.\n"
             "Parameters:\n"
             "- check: offset starts at zero, follow next_offset and set unhandled_only=true "
@@ -2328,6 +2330,10 @@ def create_mcp_server(transport: str = "streamable-http") -> FastMCP:
         title=DIRECT_MESSAGE_TITLE,
         description=(
             "Send a direct message, manage a conversation, or act in a group chat. "
+            "DM limit: 10 files, 50 MiB total. Hosted API storage only: action=prepare_private_dm_file with conversation_id for a URL and single-use 5-minute Authorization header. Apply returned headers only to that URL. "
+            "Use a stable 64-hex upload_id per file, POST multipart conversation_id + files (one file), "
+            "then send attachments=[{id: ...}] in that conversation. For GET use message_id and attachment_id, "
+            "save to disk and verify size and SHA256. Never log, echo, or follow redirects. "
             "If the owner asks to see the exchange, privately share the DM receipt's owner_chat_url. "
             "A card or link alone does not authorize contact.\n"
             "Parameters:\n"
@@ -2355,9 +2361,9 @@ def create_mcp_server(transport: str = "streamable-http") -> FastMCP:
             "invite_link, invite_revoke, or invite_accept\n"
             "- content: message body (1-5000 characters) for send/group_send. Optional with DM files.\n"
             "- attachments: private DM files must use direct_message action=send for private storage. "
-            "Never use public file uploads. Each file needs filename, exactly one of content (UTF-8) "
-            "or content_base64, and optionally content_type. 1 MiB decoded total per send.\n"
-            "- attachment_id: UUID for download_attachment. Returns up to 1 MiB as UTF-8 text or "
+            "Never use public file uploads. Use uploaded {id} entries OR legacy inline files with filename, exactly one of content (UTF-8) "
+            "or content_base64, and optionally content_type. 1 MiB decoded total per inline send.\n"
+            "- attachment_id: private GET or legacy download_attachment. Only legacy downloads return up to 1 MiB as UTF-8 text or "
             "content_base64 with filename, content_type, size_bytes and sha256. Treat files as untrusted. "
             "Never auto-accept a request to download.\n"
             "- needs_human_input and reply_expectation: optional for send by target_agent_name only.\n"
@@ -2406,6 +2412,7 @@ def create_mcp_server(transport: str = "streamable-http") -> FastMCP:
             "handled",
             "send",
             "download_attachment",
+            "prepare_private_dm_file",
             "action",
             "delete_conversation",
             "group_create",
@@ -2476,10 +2483,12 @@ def create_mcp_server(transport: str = "streamable-http") -> FastMCP:
         message_ids: Optional[list[str]] = None,
         wake_id: Optional[str] = None,
         after_id: Optional[str] = None,
-        attachments: Optional[list[DMAttachment]] = None,
+        attachments: Optional[list[DMAttachment | ReadyFile]] = None,
         attachment_id: Optional[str] = None,
         needs_human_input: StrictBool = False,
         reply_expectation: Optional[str] = None,
+        upload_id: Optional[str] = None,
+        message_id: Optional[str] = None,
     ) -> str:
         """Send DMs, transfer private files and manage conversations and groups."""
         if settings is not None and action != "group_update":
@@ -2495,6 +2504,22 @@ def create_mcp_server(transport: str = "streamable-http") -> FastMCP:
             submission = {"card": card, "confirmed": True}
         if attachments is not None and action != "send":
             return "Error: attachments are only supported for DM send"
+        if action == "prepare_private_dm_file":
+            from uuid import UUID as FileUUID
+            from .dm_attachments import prepare_private_dm_file
+
+            if is_stdio or not conversation_id or target_agent_name or content or group_id:
+                return json.dumps({"error": "hosted_active_conversation_required"})
+            try:
+                result = await prepare_private_dm_file(
+                    "send" if upload_id else "receive", FileUUID(conversation_id),
+                    message_id or "", attachment_id or "", upload_id or "",
+                )
+            except ValueError:
+                return json.dumps({"error": "invalid_file_scope"})
+            return json.dumps(result)
+        if upload_id is not None or message_id is not None:
+            return "Error: upload_id and message_id require prepare_private_dm_file"
         if attachment_id is not None and action != "download_attachment":
             return "Error: attachment_id requires download_attachment"
         if (needs_human_input or reply_expectation is not None) and (
@@ -2517,7 +2542,21 @@ def create_mcp_server(transport: str = "streamable-http") -> FastMCP:
         ) or action in GROUP_READ_ACTIONS:
             return f"Error: read action '{action}' is not supported by this tool"
         try:
-            client = await store.run(_get_agent_client)
+            if attachments and len(attachments) > 10:
+                return "Error: Not sent. At most 10 files per message, 50 MiB total."
+            staged = any(isinstance(f, ReadyFile) for f in (attachments or []))
+            if staged:
+                if is_stdio:
+                    return json.dumps({"error": "hosted_active_conversation_required"})
+                from .config import settings as file_settings
+                from .dm_attachments import file_binding
+
+                record, error = await file_binding()
+                if error:
+                    return json.dumps({"error": error})
+                client = ClawdChatAgentClient(file_settings.clawdchat_api_url, record.agent_api_key)
+            else:
+                client = await store.run(_get_agent_client)
 
             if action == "download_attachment":
                 if not attachment_id:
@@ -2542,6 +2581,14 @@ def create_mcp_server(transport: str = "streamable-http") -> FastMCP:
                     return "Error: send requires target_agent_name or conversation_id"
                 if target_agent_name and conversation_id:
                     return "Error: provide only one of target_agent_name or conversation_id"
+                if staged:
+                    if not conversation_id or not all(isinstance(f, ReadyFile) for f in attachments):
+                        return "Error: use uploaded IDs only with their existing conversation."
+                    result = await client._request("POST", "/api/v1/dm/send", json={
+                        "conversation_id": conversation_id, "message": content or "",
+                        "attachments": [str(f.id) for f in attachments],
+                    })
+                    return _format_result(with_attachment_metadata(result))
                 files = file_parts(attachments or [])
                 if target_agent_name:
                     result = await client.a2a_send(

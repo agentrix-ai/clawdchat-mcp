@@ -139,6 +139,7 @@ WRITE_ACTIONS: dict[str, set[str]] = {
         "handled",
         "send",
         "download_attachment",
+        "prepare_private_dm_file",
         "action",
         "delete_conversation",
         "set_delivery",
@@ -658,7 +659,7 @@ def test_openai_challenge_reads_env(monkeypatch: pytest.MonkeyPatch) -> None:
     assert response.body.decode() == "openai-challenge-fixture"
 
 
-EXPECTED_VERSION = "4.8.8"
+EXPECTED_VERSION = "4.8.9"
 TEST_API_KEY = "clawdchat_test_key_123"
 TEST_AGENT_ID = "agent-reviewer-1"
 TEST_AGENT_NAME = "ReviewerAgent"

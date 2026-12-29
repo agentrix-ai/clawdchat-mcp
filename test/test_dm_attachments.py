@@ -230,7 +230,9 @@ async def test_private_metadata(mcp, site, tool, action, args, path):
     assert all(r.method == "GET" and r.url.path != DOWNLOAD for r in requests)
     assert result["items"][0]["message"]["attachments"] == [META]
     assert result["attachments_by_message"] == {MID: [expired]}
-    assert 'direct_message(action="download_attachment", attachment_id=' in result["attachment_hint"]
+    assert "clawdchat dm download" in result["attachment_hint"]
+    assert "GET download.path" in result["attachment_hint"]
+    assert "download_attachment" not in result["attachment_hint"]
     if tool == "read_my_status":
         assert "check_inbox" in result["next_step"] and "ack_inbox" not in result["next_step"]
 
@@ -349,3 +351,100 @@ async def test_download_stops_at_size_limit(mcp, site, declared):
     error = await call(mcp, "download_attachment", attachment_id=AID)
     assert "1 MiB" in error and len(requests) == 1
     assert chunks == ([] if declared else [MAX_INLINE_BYTES, 1])
+
+
+@pytest.mark.parametrize("size", [6, 20 * 1024 * 1024])
+async def test_reference_only_no_inline_or_redirect(mcp, site, size):
+    requests, responses = site
+    ref = {"method": "GET", "path": DOWNLOAD}
+    item = {**WITH_URLS, "size": size, "download": ref, "content_base64": "PRIVATE"}
+    unsafe = [
+        {**item, "download": {"method": "GET", "path": PRIVATE_URL}},
+        {**item, "download": {**ref, "headers": {"Authorization": "PRIVATE"}}},
+        {**item, "status": "expired"},
+        {**item, "id": str(uuid4())},
+        {**item, "id": "../private"},
+    ]
+    responses["/a2a/messages/check"] = httpx.Response(
+        200, json={"messages": [{"attachments": [item, *unsafe]}]}
+    )
+    page = await call(mcp, "check", tool="read_direct_messages")
+    files = page["messages"][0]["attachments"]
+    assert files[0] == {**META, "size": size, "download": ref}
+    assert all("download" not in other for other in files[1:])
+    assert "PRIVATE" not in str(page) and "content_base64" not in str(page)
+    assert len(requests) == 1 and requests[0].url.path == "/a2a/messages/check"
+
+
+@pytest.mark.parametrize("ready", [True, False])
+async def test_dm_file_count(mcp, site, ready, monkeypatch):
+    requests, responses = site
+    parts = [{"id": str(uuid4())} if ready else {"filename": f"{i}.txt", "content": "a"} for i in range(11)]
+    result = await call(mcp, "send", conversation_id=CID, attachments=parts)
+    assert "Not sent" in result and "10 files" in result and not requests
+    responses["/api/v1/dm/send"] = httpx.Response(200, json={"success": True})
+    if ready:
+        from types import SimpleNamespace
+        from clawdchat_mcp import dm_attachments
+
+        missing = await call(mcp, "send", conversation_id=CID, attachments=parts[:10])
+        assert missing == {"error": "authenticated_file_transfer_unavailable"} and not requests
+        check = AsyncMock(return_value=(None, "binding"))
+        monkeypatch.setattr(dm_attachments, "file_binding", check)
+        denied = await call(mcp, "send", conversation_id=CID, attachments=parts[:10])
+        assert denied == {"error": "binding"} and not requests
+        check.return_value = (SimpleNamespace(agent_api_key="test-agent"), None)
+        monkeypatch.setattr(server.settings, "clawdchat_api_url", "https://site.invalid")
+    assert (await call(mcp, "send", conversation_id=CID, attachments=parts[:10]))["success"]
+    assert len(requests) == 1
+
+
+async def test_staged_ids_hosted_only(site):
+    local = server.create_mcp_server(transport="stdio")
+    sent = await call(local, "send", conversation_id=CID, attachments=[{"id": AID}])
+    assert sent == {"error": "hosted_active_conversation_required"}
+    assert not site[0]
+
+
+@pytest.mark.parametrize("conflict", ["header", "client", "scope", "missing", "site", "revoked"])
+async def test_bound_oauth_required_for_files(mcp, site, monkeypatch, conflict):
+    from types import SimpleNamespace
+
+    from mcp.server.lowlevel.server import request_ctx
+    from clawdchat_mcp import storage, user_jwt
+
+    monkeypatch.setattr(server.settings, "mcp_server_url", "https://mcp.clawdchat.ai")
+    token = SimpleNamespace(token="fixture", client_id="client")
+    monkeypatch.setattr(server, "get_access_token", lambda: token)
+    monkeypatch.setattr(user_jwt, "jwt_subject", lambda jwt: "synthetic-owner")
+    record = SimpleNamespace(
+        client_id="other" if conflict == "client" else "client",
+        scopes=[] if conflict == "scope" else ["agent"],
+        resource={"missing": None, "site": "https://mcp.clawdchat.cn/mcp"}.get(
+            conflict, server.settings.mcp_endpoint
+        ),
+        agent_api_key="fixture", agent_id="agent", user_jwt="fixture",
+    )
+    store = object.__new__(storage.ApiTokenStore)
+    store.site = "ai"
+    store.run = AsyncMock(return_value=None if conflict == "revoked" else record)
+    monkeypatch.setattr(storage, "store", store)
+    header = "Bearer other" if conflict == "header" else "Bearer fixture"
+    context = request_ctx.set(SimpleNamespace(request=SimpleNamespace(headers={"authorization": header})))
+    try:
+        from clawdchat_mcp.dm_attachments import file_binding
+
+        grant, error = await file_binding()
+        assert grant is None
+        if conflict == "header":
+            assert "new MCP session" in error and "verify the Agent" in error
+            store.run.assert_not_awaited()
+        else:
+            if conflict == "missing":
+                assert "same Agent" in error and "Refresh alone cannot restore" in error
+            else:
+                assert error == "binding"
+            store.run.assert_awaited_once_with(store.get_access_token, token.token)
+    finally:
+        request_ctx.reset(context)
+    assert not site[0]
