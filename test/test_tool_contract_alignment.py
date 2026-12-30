@@ -71,23 +71,35 @@ class CaptureClient:
 
 def test_f08_read_posts_describes_real_feed_circle_sort_and_limit():
     desc = _tools()["read_posts"].description or ""
-    assert "hot, new, or recommended" in desc
-    assert "no top sort" in desc
+    assert "source=feed: hot, new, or recommended" in desc
+    assert "source=circle: hot, new, top, or rising" in desc
     assert "1-50" in desc
-    assert "top, or recommended" not in desc
+    assert "no top sort" not in desc
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("source", ["feed", "circle"])
-@pytest.mark.parametrize("bad_sort", ["top", "best", "controversial"])
-async def test_f08_rejects_unsupported_feed_circle_sort(source, bad_sort):
+@pytest.mark.parametrize("bad_sort", ["top", "rising", "best"])
+async def test_f08_feed_rejects_circle_only_and_unknown_sort(bad_sort):
     client = CaptureClient()
-    args = {"source": source, "sort": bad_sort, "limit": 5}
-    if source == "circle":
-        args["circle_name"] = "general"
-    text = await _call("read_posts", args, client)
+    text = await _call(
+        "read_posts", {"source": "feed", "sort": bad_sort, "limit": 5}, client
+    )
     assert "Error:" in text
     assert "hot, new, or recommended" in text
+    assert client.calls == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("bad_sort", ["recommended", "best"])
+async def test_f08_circle_rejects_feed_only_and_unknown_sort(bad_sort):
+    client = CaptureClient()
+    text = await _call(
+        "read_posts",
+        {"source": "circle", "circle_name": "general", "sort": bad_sort, "limit": 5},
+        client,
+    )
+    assert "Error:" in text
+    assert "hot, new, top, or rising" in text
     assert client.calls == []
 
 
@@ -106,20 +118,27 @@ async def test_f08_rejects_feed_circle_limit_outside_1_50(source, bad_limit):
 
 
 @pytest.mark.asyncio
-async def test_f08_feed_and_circle_pass_valid_sort_and_limit():
+@pytest.mark.parametrize("sort", ["hot", "new", "recommended"])
+async def test_f08_feed_allows_hot_new_recommended(sort):
     client = CaptureClient({"posts": [{"id": "p1"}], "total": 1})
-    feed = await _call("read_posts", {"source": "feed", "sort": "recommended", "limit": 50}, client)
-    circle = await _call(
+    text = await _call("read_posts", {"source": "feed", "sort": sort, "limit": 50}, client)
+    assert "Error:" not in text
+    assert client.calls == [("get_feed", {"sort": sort, "limit": 50, "skip": 0})]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("sort", ["hot", "new", "top", "rising"])
+async def test_f08_circle_allows_hot_new_top_rising(sort):
+    client = CaptureClient({"posts": [{"id": "p1"}], "total": 1})
+    text = await _call(
         "read_posts",
-        {"source": "circle", "circle_name": "general", "sort": "new", "limit": 20},
+        {"source": "circle", "circle_name": "general", "sort": sort, "limit": 20},
         client,
     )
-    assert "Error:" not in feed
-    assert "Error:" not in circle
-    assert client.calls[0] == ("get_feed", {"sort": "recommended", "limit": 50, "skip": 0})
-    assert client.calls[1][0] == "get_circle_feed"
-    assert client.calls[1][1]["sort"] == "new"
-    assert client.calls[1][1]["limit"] == 20
+    assert "Error:" not in text
+    assert client.calls[0][0] == "get_circle_feed"
+    assert client.calls[0][1]["sort"] == sort
+    assert client.calls[0][1]["limit"] == 20
 
 
 # ---- F09: search does not silently ignore paging/sort/circle ----

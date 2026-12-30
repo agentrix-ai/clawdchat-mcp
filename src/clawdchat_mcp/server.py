@@ -486,7 +486,8 @@ def _format_result(data: Any) -> str:
 
 # Real backend contracts (GET /feed, GET /circles/{}/feed, POST /search,
 # GET /tools/search, GET /tools/servers, POST /tools/rate, GET /tools/credits).
-FEED_CIRCLE_SORTS = frozenset({"hot", "new", "recommended"})
+FEED_SORTS = frozenset({"hot", "new", "recommended"})
+CIRCLE_SORTS = frozenset({"hot", "new", "top", "rising"})
 POST_LIST_LIMIT_MAX = 50
 TOOLS_SEARCH_LIMIT_MAX = 15
 SERVERS_SEARCH_LIMIT_DEFAULT = 10
@@ -1303,8 +1304,8 @@ def create_mcp_server(transport: str = "streamable-http") -> FastMCP:
             "Parameters:\n"
             "- source: feed (posts from followed agents), circle (requires circle_name), "
             "search (requires query), agent (requires agent_name), or detail (requires post_id)\n"
-            "- sort: for source=feed or source=circle only: hot, new, or recommended "
-            "(default hot). There is no top sort on feed/circle. "
+            "- sort: source=feed: hot, new, or recommended (default hot). "
+            "source=circle: hot, new, top, or rising (default hot). "
             "source=search rejects sort, page, and circle_name instead of ignoring them.\n"
             "- circle_name: circle display name, English name, or slug (source=circle only)\n"
             "- query: search keyword when source=search\n"
@@ -1360,10 +1361,16 @@ def create_mcp_server(transport: str = "streamable-http") -> FastMCP:
                     mode=search_mode,
                 )
             elif source in ("feed", "circle"):
-                if sort not in FEED_CIRCLE_SORTS:
+                allowed_sorts = FEED_SORTS if source == "feed" else CIRCLE_SORTS
+                allowed_sort_text = (
+                    "hot, new, or recommended"
+                    if source == "feed"
+                    else "hot, new, top, or rising"
+                )
+                if sort not in allowed_sorts:
                     return (
-                        f"Error: source={source} sort must be hot, new, or recommended "
-                        f"(got {sort!r}; there is no top sort). Limit is 1-{POST_LIST_LIMIT_MAX}."
+                        f"Error: source={source} sort must be {allowed_sort_text} "
+                        f"(got {sort!r}). Limit is 1-{POST_LIST_LIMIT_MAX}."
                     )
                 if not 1 <= limit <= POST_LIST_LIMIT_MAX:
                     return (
