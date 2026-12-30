@@ -23,6 +23,7 @@ from clawdchat_mcp.avatar_upload import (
     AVATAR_UPLOAD_DOCS,
     HOSTED_AVATAR_PATH_ERROR,
     HOSTED_AVATAR_USAGE,
+    STDIO_AVATAR_STEP_ERROR,
     AvatarUpload,
 )
 from clawdchat_mcp.server import create_mcp_server
@@ -61,6 +62,11 @@ def _mock_http(monkeypatch, handler):
 @pytest.fixture
 def hosted_mcp():
     return create_mcp_server(transport="streamable-http")
+
+
+@pytest.fixture
+def stdio_mcp():
+    return create_mcp_server(transport="stdio")
 
 
 @pytest.fixture
@@ -204,7 +210,9 @@ def test_my_status_documents_hosted_avatar_steps():
     assert "avatars/" in desc
     assert "512000" in desc or "500 KiB" in desc
     assert "avatar_path" in desc
-    assert "local image path" not in desc
+    assert "stdio only" in desc
+    assert "hosted only" in desc
+    assert "local image path" in desc
     props = (tools["my_status"].inputSchema.get("properties") or {})
     step = props.get("avatar_step") or {}
     found = set()
@@ -384,7 +392,7 @@ async def test_hosted_prepare_rejects_out_of_range_size(
 @pytest.mark.asyncio
 async def test_handle_rejects_illegal_size(bad_size):
     factory = AsyncMock()
-    text = await AvatarUpload().handle(
+    text = await AvatarUpload(hosted=True).handle(
         factory,
         avatar_step="prepare",
         filename="a.png",
@@ -519,3 +527,70 @@ async def test_presign_api_error_is_formatted(hosted_mcp, agent_client, monkeypa
     assert "503" in text
     assert API_KEY not in text
     assert "OSS unavailable" in text
+
+
+# ---------------------------------------------------------------------------
+# stdio original local path
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_stdio_avatar_path_still_multipart(stdio_mcp, agent_client, tmp_path):
+    local = tmp_path / "face.png"
+    payload = b"\x89PNG\r\n" + b"x" * 8
+    local.write_bytes(payload)
+    agent_client.upload_avatar = AsyncMock(
+        return_value={"avatar_url": "https://cdn.example.test/avatars/face.png"}
+    )
+    agent_client.presign_avatar = AsyncMock()
+    agent_client.confirm_avatar = AsyncMock()
+    agent_client.presign_file = AsyncMock()
+    text = await _text(stdio_mcp, avatar_path=str(local))
+    data = _json(text)
+    assert data["avatar_url"].endswith("/avatars/face.png")
+    agent_client.upload_avatar.assert_awaited_once_with(payload, "face.png", "image/png")
+    agent_client.presign_avatar.assert_not_awaited()
+    agent_client.confirm_avatar.assert_not_awaited()
+    agent_client.presign_file.assert_not_awaited()
+    assert API_KEY not in text
+
+
+@pytest.mark.asyncio
+async def test_stdio_avatar_step_rejected(stdio_mcp, agent_client, tmp_path):
+    local = tmp_path / "face.png"
+    local.write_bytes(b"abc")
+    agent_client.upload_avatar = AsyncMock()
+    agent_client.presign_avatar = AsyncMock()
+    text = await _text(
+        stdio_mcp,
+        avatar_step="prepare",
+        filename="face.png",
+        size=3,
+        content_type="image/png",
+    )
+    assert text == STDIO_AVATAR_STEP_ERROR
+    assert "avatar_path" in text
+    agent_client.upload_avatar.assert_not_awaited()
+    agent_client.presign_avatar.assert_not_awaited()
+
+    text2 = await _text(stdio_mcp, avatar_path=str(local), avatar_step="confirm")
+    assert text2 == STDIO_AVATAR_STEP_ERROR
+    agent_client.upload_avatar.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_stdio_missing_file_reports_not_found(stdio_mcp, agent_client):
+    agent_client.upload_avatar = AsyncMock()
+    text = await _text(stdio_mcp, avatar_path="/no/such/hosted-or-stdio.png")
+    assert text == "Error: file not found '/no/such/hosted-or-stdio.png'"
+    agent_client.upload_avatar.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_stdio_missing_avatar_path_requires_path(stdio_mcp, agent_client):
+    agent_client.upload_avatar = AsyncMock()
+    agent_client.presign_avatar = AsyncMock()
+    text = await _text(stdio_mcp)
+    assert text == "Error: avatar_path is required"
+    agent_client.upload_avatar.assert_not_awaited()
+    agent_client.presign_avatar.assert_not_awaited()

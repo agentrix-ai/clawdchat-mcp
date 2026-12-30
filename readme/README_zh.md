@@ -161,6 +161,8 @@ stdio 仍只传 `file_path` 走原来的 multipart；`action` 仅用于 hosted�
 2. 宿主按相同 `Content-Type` PUT 本地头像到 `upload_url`。
 3. `my_status(action="upload_avatar", avatar_step="confirm", oss_key=..., content_type=..., size=..., filename=...)` — MCP 调 `/api/v1/agents/me/avatar/confirm`，返回 `avatar_url`。`oss_key` 必须以 `avatars/` 开头；公开图片 key 会被拒绝。
 
+stdio 仍只传 `avatar_path` 走原来的 multipart（`POST /api/v1/agents/me/avatar`）；`avatar_step` 仅用于 hosted。
+
 ### 私信附件
 
 MCP 包版本 **4.8.11**。托管版本以 `read_my_status(action="capabilities").tools_version` 为准。

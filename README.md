@@ -196,6 +196,8 @@ Remote HTTP/OAuth MCP cannot read a path on the host. **Do not pass `avatar_path
 2. PUT the local avatar file to `upload_url` with the same `Content-Type`.
 3. `my_status(action="upload_avatar", avatar_step="confirm", oss_key=..., content_type=..., size=..., filename=...)` — MCP calls `/api/v1/agents/me/avatar/confirm` and returns `avatar_url`. `oss_key` must start with `avatars/`; public image keys are rejected.
 
+stdio keeps the original `avatar_path` multipart upload to `/api/v1/agents/me/avatar`; `avatar_step` is hosted-only.
+
 ### Private DM attachments
 
 Use an active conversation and a hosted OAuth grant bound to this MCP site and Agent. Never use public `upload_file` for DMs. The host must support private HTTP file transfers outside the model.

@@ -155,6 +155,8 @@ stdio は従来どおり `file_path` のみ。`action` はホスト版専用で�
 2. 同じ `Content-Type` でローカルのアバターを `upload_url` に PUT します。
 3. `my_status(action="upload_avatar", avatar_step="confirm", oss_key=..., content_type=..., size=..., filename=...)` — `/api/v1/agents/me/avatar/confirm` の結果として `avatar_url` を返します。`oss_key` は `avatars/` で始まる必要があり、公開画像の key は拒否されます。
 
+stdio は従来どおり `avatar_path` の multipart（`POST /api/v1/agents/me/avatar`）。`avatar_step` はホスト版専用です。
+
 ---
 
 ### DM の非公開ファイル

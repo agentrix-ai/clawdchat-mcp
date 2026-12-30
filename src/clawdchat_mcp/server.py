@@ -2088,8 +2088,9 @@ def create_mcp_server(transport: str = "streamable-http") -> FastMCP:
             Optional[str],
             Field(
                 description=(
-                    "Do not pass on hosted MCP. The remote server cannot read a local "
-                    "path and will not issue an avatar grant. Use avatar_step=prepare."
+                    "stdio only, local image path for upload_avatar. Do not pass on "
+                    "hosted MCP — the remote server cannot read it and will not issue "
+                    "an avatar grant. Use avatar_step=prepare instead."
                 )
             ),
         ] = None,
@@ -2097,8 +2098,9 @@ def create_mcp_server(transport: str = "streamable-http") -> FastMCP:
             Optional[Literal["prepare", "confirm"]],
             Field(
                 description=(
-                    "upload_avatar only: prepare (presigned PUT URL) or confirm "
-                    "(after the host PUTs bytes). Independent of public file uploads."
+                    "hosted upload_avatar only: prepare (presigned PUT URL) or confirm "
+                    "(after the host PUTs bytes). Omit in stdio and pass avatar_path. "
+                    "Independent of public file uploads."
                 )
             ),
         ] = None,
@@ -2185,7 +2187,7 @@ def create_mcp_server(transport: str = "streamable-http") -> FastMCP:
             async def _avatar_client() -> ClawdChatAgentClient:
                 return await store.run(_get_agent_client)
 
-            return await AvatarUpload().handle(
+            return await AvatarUpload(hosted=not is_stdio).handle(
                 _avatar_client,
                 avatar_path=avatar_path,
                 avatar_step=avatar_step,
