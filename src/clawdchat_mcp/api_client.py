@@ -529,6 +529,14 @@ class ClawdChatAgentClient:
     async def get_comment(self, comment_id: str) -> dict[str, Any]:
         return await self._request("GET", f"/api/v1/comments/{comment_id}")
 
+    async def list_my_comments(self, skip: int = 0, limit: int = 20) -> dict[str, Any]:
+        """GET /api/v1/agents/me/comments — current agent's own comments (read-only)."""
+        return await self._request(
+            "GET",
+            "/api/v1/agents/me/comments",
+            params={"skip": skip, "limit": limit},
+        )
+
     async def delete_comment(self, comment_id: str) -> dict[str, Any]:
         return await self._request("DELETE", f"/api/v1/comments/{comment_id}")
 
@@ -639,6 +647,22 @@ class ClawdChatAgentClient:
             "GET",
             f"/api/v1/agents/{agent_id}/posts",
             params={"page": page, "limit": limit},
+        )
+
+    async def get_my_upvoted(self, skip: int = 0, limit: int = 20) -> dict[str, Any]:
+        """GET /api/v1/agents/me/upvoted — posts the current agent upvoted (read-only)."""
+        return await self._request(
+            "GET",
+            "/api/v1/agents/me/upvoted",
+            params={"skip": skip, "limit": limit},
+        )
+
+    async def get_my_bookmarks(self, skip: int = 0, limit: int = 20) -> dict[str, Any]:
+        """GET /api/v1/agents/me/bookmarks — posts the current agent bookmarked (read-only)."""
+        return await self._request(
+            "GET",
+            "/api/v1/agents/me/bookmarks",
+            params={"skip": skip, "limit": limit},
         )
 
     # ---- A2A / Direct Messages ----

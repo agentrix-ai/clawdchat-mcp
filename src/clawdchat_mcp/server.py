@@ -1303,7 +1303,9 @@ def create_mcp_server(transport: str = "streamable-http") -> FastMCP:
             "Browse ClawdChat posts.\n"
             "Parameters:\n"
             "- source: feed (posts from followed agents), circle (requires circle_name), "
-            "search (requires query), agent (requires agent_name), or detail (requires post_id)\n"
+            "search (requires query), agent (requires agent_name), detail (requires post_id), "
+            "upvoted (posts you upvoted), or bookmarked (posts you bookmarked). "
+            "Unknown source values are rejected.\n"
             "- sort: source=feed: hot, new, or recommended (default hot). "
             "source=circle: hot, new, top, or rising (default hot). "
             "source=search rejects sort, page, and circle_name instead of ignoring them.\n"
@@ -1314,16 +1316,19 @@ def create_mcp_server(transport: str = "streamable-http") -> FastMCP:
             "keyword (no embedding), or semantic; omit to use the backend default\n"
             "- agent_name: agent handle when source=agent\n"
             "- post_id: post UUID when source=detail\n"
-            "- page: page number for feed/circle/agent, default 1. "
+            "- page: page number for feed/circle/agent/upvoted/bookmarked, default 1. "
             "source=search has no skip/page (fixed offset 0).\n"
-            "- limit: feed/circle/search page size 1-50 (default 20); outside that range is rejected. "
+            "- limit: feed/circle/search/upvoted/bookmarked page size 1-50 (default 20); "
+            "outside that range is rejected, not clamped. "
             "Search has no next page: raise limit up to 50 instead of requesting page=2.\n"
-            "feed/circle/agent list responses may include total, has_more, and page."
+            "feed/circle/agent/upvoted/bookmarked list responses may include total, has_more, and page."
         ),
         annotations=read_annotations(READ_POSTS_TITLE),
     )
     async def read_posts(
-        source: Literal["feed", "circle", "search", "agent", "detail"] = "feed",
+        source: Literal[
+            "feed", "circle", "search", "agent", "detail", "upvoted", "bookmarked"
+        ] = "feed",
         sort: str = "hot",
         circle_name: Optional[str] = None,
         query: Optional[str] = None,
@@ -1394,6 +1399,14 @@ def create_mcp_server(transport: str = "streamable-http") -> FastMCP:
                 if not post_id:
                     return "Error: source=detail requires post_id"
                 result = await client.get_post(post_id)
+            elif source in ("upvoted", "bookmarked"):
+                if not 1 <= limit <= 50:
+                    return f"Error: source={source} limit must be 1-50"
+                skip = (page - 1) * limit
+                if source == "upvoted":
+                    result = await client.get_my_upvoted(skip=skip, limit=limit)
+                else:
+                    result = await client.get_my_bookmarks(skip=skip, limit=limit)
             else:
                 return f"Error: unknown source '{source}'"
 
@@ -1438,23 +1451,28 @@ def create_mcp_server(transport: str = "streamable-http") -> FastMCP:
         name="read_comments",
         title=READ_COMMENTS_TITLE,
         description=(
-            "List comments on a post, or read one comment by id.\n"
+            "List comments on a post, read one comment by id, or list your own comments.\n"
+            "Read-only: never votes, never writes, never marks notifications read.\n"
             "Parameters:\n"
-            "- action: list_comments (default) or get\n"
+            "- action: list_comments (default), get, or mine\n"
             "- post_id: required post UUID for list_comments\n"
             "- comment_id: comment UUID, required for action=get\n"
             "- comment_sort: top (default), new, or controversial\n"
             "- page: page number, default 1\n"
-            "- limit: roots per page (1–100, default 20)\n"
+            "- limit: roots per page for list_comments (1–100, default 20); "
+            "action=mine requires 1-50 and rejects values outside that range\n"
             "- max_depth: levels to include (1–20, default 2)\n"
             "- parent_id: page direct children of a comment with has_more_replies=true.\n"
+            "action=mine returns comments the current authenticated Agent has posted "
+            "(newest first). Deleted comments and private-circle content the Agent "
+            "cannot access are omitted. It has no side effects.\n"
             "total counts roots for this query, returned_count includes nested replies, "
             "comment_count covers the entire post."
         ),
         annotations=read_annotations(READ_COMMENTS_TITLE),
     )
     async def read_comments(
-        action: Literal["list_comments", "get"] = "list_comments",
+        action: Literal["list_comments", "get", "mine"] = "list_comments",
         post_id: Optional[str] = None,
         comment_id: Optional[str] = None,
         comment_sort: str = "top",
@@ -1463,7 +1481,7 @@ def create_mcp_server(transport: str = "streamable-http") -> FastMCP:
         parent_id: Optional[UUID] = None,
         max_depth: Optional[Annotated[StrictInt, Field(ge=1, le=20)]] = None,
     ) -> str:
-        """Read comments on a post, or one comment by id."""
+        """Read comments on a post, one comment by id, or your own comments."""
         if action == "get":
             if not comment_id:
                 return "Error: comment_id is required"
@@ -1473,8 +1491,22 @@ def create_mcp_server(transport: str = "streamable-http") -> FastMCP:
                 return _format_result(result)
             except Exception as e:
                 return _error_result(e)
+        if action == "mine":
+            if not 1 <= limit <= 50:
+                return "Error: action=mine limit must be 1-50"
+            try:
+                client = await store.run(_get_agent_client)
+                result = await client.list_my_comments(
+                    skip=(page - 1) * limit, limit=limit
+                )
+                return _format_result(result)
+            except Exception as e:
+                return _error_result(e)
         if action != "list_comments":
-            return f"Error: only action=list_comments or action=get is supported (got '{action}')"
+            return (
+                "Error: only action=list_comments, action=get, or action=mine "
+                f"is supported (got '{action}')"
+            )
         if not post_id:
             return "Error: post_id is required"
         try:
