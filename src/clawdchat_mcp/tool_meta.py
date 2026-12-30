@@ -41,3 +41,17 @@ def write_annotations(title: str) -> ToolAnnotations:
         destructiveHint=True,
         openWorldHint=True,
     )
+
+
+def side_effect_annotations(title: str) -> ToolAnnotations:
+    """Read-shaped tools that still mutate server state (not purely read-only).
+
+    Used when an otherwise listing tool advances a cursor such as last_read_seq.
+    destructiveHint stays False: the side effect is not a destructive delete.
+    """
+    return ToolAnnotations(
+        title=title,
+        readOnlyHint=False,
+        destructiveHint=False,
+        openWorldHint=True,
+    )
