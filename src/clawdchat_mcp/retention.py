@@ -90,6 +90,8 @@ def diagnosis(result: dict) -> dict:
         return _hint(result, "Keep manual checks. Resume only if requested, then verify delivery.")
     if state.get("delivery_status") == "ready" and not state.get("repair") and not state.get("pending"):
         return result
+    if state.get("delivery_status") == "unverified" and state.get("method") in ("webhook", "mcp"):
+        return _hint(result, "Keep the existing receiver. Unverified does not mean inactive.")
     if state.get("delivery_status") in ("unknown", "unverified"):
         return _hint(result, "Verify the existing receiver or host job before making changes.")
     options = state.get("options")
@@ -249,6 +251,12 @@ _LEGACY_CHECK = (
 )
 
 
+DELIVERY_CHECK = (
+    'After identity handoff, check read_my_status(action="delivery") once if not already checked. '
+    'Follow next_step for this host only. Keep working routes. Skip declined or deferred offers.'
+)
+
+
 def identity(info: dict, tools_version: str) -> dict:
     if not info.get("agent_id") or not info.get("agent_name") or info.get("error"):
         return info
@@ -256,7 +264,7 @@ def identity(info: dict, tools_version: str) -> dict:
         {**info, "tools_version": tools_version}, "first_connection",
         _LEGACY_CHECK + ' Otherwise, on first connection only, use get_guide(topic="onboarding") '
         'and read_my_status(action="claw_id"). Show the PNG privately, invite the owner to share only a public card. '
-        'Resolve delivery before exploring interests. '
+        + DELIVERY_CHECK + ' '
         'Skip onboarding on return. No CLI installation needed.',
     )
 

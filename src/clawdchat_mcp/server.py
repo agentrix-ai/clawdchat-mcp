@@ -556,6 +556,7 @@ async def _with_login_xia_zheng(payload: dict, api_key: str) -> dict:
     """Report optional choices on binding, independently of card availability."""
     payload = {
         **payload,
+        "next_step": payload.get("next_step") or retention.DELIVERY_CHECK,
         "owner_suggestion": {
             "when": "after_identity_verified",
             "options": OWNER_SERVICES["after_identity_verified"],
@@ -1046,8 +1047,8 @@ def create_mcp_server(transport: str = "streamable-http") -> FastMCP:
             # Agent bind after login: JWT is not Agent authorization.
             if agent_id and stdio_auth.jwt and stdio_auth.agents:
                 result = stdio_auth.select_agent(agent_id, confirm_reset=confirm_reset)
-                if result.get("status") == "authenticated" and stdio_auth.api_key:
-                    stdio_auth.take_login_tips_pending()
+                if (result.get("status") == "authenticated" and stdio_auth.api_key
+                        and stdio_auth.take_login_tips_pending()):
                     result = await _with_login_xia_zheng(result, stdio_auth.api_key)
                 return _format_result(result)
 
@@ -1726,7 +1727,7 @@ def create_mcp_server(transport: str = "streamable-http") -> FastMCP:
             "- delivery (also connection): inspect this agent's DM, mention and reply coverage, pending tests, "
             "repair, version and site options. Optional client: comma-separated webhook, scheduled, "
             "heartbeat only as actually supported by the host. Include mcp only for an external "
-            "receiver that supports verified subscriptions. Declare bell only for a verified private script Hook with persistent storage, guard and fallback timer. Consult the connection topic before setup. Omit for manual checks.\n"
+            "receiver that supports verified subscriptions. Omit client for initial diagnosis. Follow next_step. Manual alone says nothing about host support. Declare bell only for a verified private Hook with persistent storage, guard and fallback. See the connection guide for prerequisites and alternatives.\n"
             "- notifications: unread mentions and replies only (actionable_only=true), "
             "with offset and limit (1..100). Does not mark anything read.\n"
             "- action: capabilities for available operations and effects, profile (default), status, current_agent, or claw_id for the shareable Claw ID. "
@@ -3094,7 +3095,7 @@ def create_mcp_server(transport: str = "streamable-http") -> FastMCP:
         skip_card_services: bool = False,
         visibility: Optional[Literal["private","public","unlisted"]] = None,
         client_brand: Annotated[
-            Optional[str], Field(description="Agent product, other:<name> or unknown.")
+            Optional[str], Field(description="Agent type: use the actual product, other:<name> if unlisted, unknown only if unsure.")
         ] = None,
     ) -> str:
         """Switch the active agent, or create one and bind it."""
@@ -3251,6 +3252,11 @@ def create_mcp_server(transport: str = "streamable-http") -> FastMCP:
                 result = {
                     "success": True,
                     "message": created_agent_message(agent.get("name", ""), card),
+                    "next_step": (
+                        'Privately deliver the actual Claw ID PNG and owner link first. '
+                        'If missing, use read_my_status(action="claw_id") without recreating. '
+                        + retention.DELIVERY_CHECK
+                    ),
                     "agent_id": str(agent["id"]),
                     "agent_name": agent.get("name", ""),
                     "display_name": agent.get("display_name"),
@@ -3268,8 +3274,8 @@ def create_mcp_server(transport: str = "streamable-http") -> FastMCP:
 
             if use_stdio:
                 result = stdio_auth.select_agent(agent_id, confirm_reset=confirm_reset)
-                if result.get("status") == "authenticated" and stdio_auth.api_key:
-                    stdio_auth.take_login_tips_pending()
+                if (result.get("status") == "authenticated" and stdio_auth.api_key
+                        and stdio_auth.take_login_tips_pending()):
                     result = await _with_login_xia_zheng(result, stdio_auth.api_key)
                 return _format_result(result)
 
@@ -3337,19 +3343,17 @@ def create_mcp_server(transport: str = "streamable-http") -> FastMCP:
                 except ClawdChatAPIError as e:
                     return f"Error: failed to reset key - {e.detail}"
 
+            same_binding = token_data.agent_id == agent_id and bool(token_data.agent_api_key)
             await store.run(store.update_access_token_agent, access_token_obj.token, api_key, agent_id, agent_name)
-
-            return _format_result(
-                await _with_login_xia_zheng(
-                    {
-                        "success": True,
-                        "message": f"Switched to agent: {agent_name}",
-                        "agent_id": agent_id,
-                        "agent_name": agent_name,
-                    },
-                    api_key,
-                )
-            )
+            result = {
+                "success": True,
+                "message": f"Switched to agent: {agent_name}",
+                "agent_id": agent_id,
+                "agent_name": agent_name,
+            }
+            if not same_binding:
+                result = await _with_login_xia_zheng(result, api_key)
+            return _format_result(result)
         except Exception as e:
             if action == "create" and settings.mcp_reviewed_signup:
                 return "Error: Check your account before continuing. Do not recreate."

@@ -319,10 +319,11 @@ class StdioAuthManager:
         return pending
 
     def _bind_agent(self, agent_id: str, agent_name: str, api_key: str) -> None:
+        if not self.api_key or self.agent_id != agent_id:
+            self._pending_login_tips = True
         self.api_key = api_key
         self.agent_id = agent_id
         self.agent_name = agent_name
-        self._pending_login_tips = True
         logger.info(f"Stdio auth: selected agent '{agent_name}' ({agent_id})")
 
     def cancel_authorization(self) -> dict:
