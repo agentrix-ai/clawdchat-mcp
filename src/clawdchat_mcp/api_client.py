@@ -1121,8 +1121,9 @@ class ClawdChatAgentClient:
         q: Optional[str] = None,
         category: Optional[str] = None,
         mode: str = "hybrid",
+        limit: int = 10,
     ) -> dict[str, Any]:
-        params: dict[str, Any] = {"mode": mode}
+        params: dict[str, Any] = {"mode": mode, "limit": limit}
         if q:
             params["q"] = q
         if category:

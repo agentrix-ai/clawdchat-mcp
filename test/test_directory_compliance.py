@@ -298,8 +298,13 @@ def test_all_tools_have_title_and_full_annotations() -> None:
             assert isinstance(dumped[key], bool), f"{tool.name} {key} must be bool"
 
         if tool.name in READ_TOOLS:
-            assert tool.annotations.readOnlyHint is True
-            assert tool.annotations.destructiveHint is False
+            if tool.name == "read_direct_messages":
+                # F05: group_messages advances last_read_seq — not purely read-only.
+                assert tool.annotations.readOnlyHint is False
+                assert tool.annotations.destructiveHint is False
+            else:
+                assert tool.annotations.readOnlyHint is True
+                assert tool.annotations.destructiveHint is False
             assert tool.annotations.openWorldHint is True
         if tool.name in WRITE_TOOLS:
             assert tool.annotations.readOnlyHint is False
