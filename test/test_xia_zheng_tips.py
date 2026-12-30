@@ -293,6 +293,14 @@ async def test_stdio_browser_bind_retry_authenticate_passes_missing_tips(monkeyp
         assert "join" in flow["consent_before"] and flow["preserve_existing"]
         assert "owner_suggestion" not in second
         assert stdio_auth.take_login_tips_pending() is False
+        with patch("clawdchat_mcp.stdio_auth.httpx.get", side_effect=backend.httpx_get), patch.object(
+            server_mod, "fetch_xia_zheng_card", new_callable=AsyncMock
+        ) as fetch:
+            for tool in ("authenticate", "switch_agent"):
+                same = _tool_payload(await mcp.call_tool(tool, {"agent_id": "agent-a"}))
+                assert same["status"] == "authenticated"
+                assert "next_step" not in same and "owner_suggestion" not in same
+            fetch.assert_not_awaited()
     finally:
         _clear_stdio_auth()
 

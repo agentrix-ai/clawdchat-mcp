@@ -363,6 +363,10 @@ def test_switch_from_unbound_session(clean_store) -> None:
             assert "xia_zheng" not in res
             assert 'read_my_status(action="delivery")' in res["next_step"]
             assert _get_agent_client().api_key == "clawdchat_a"
+            again = _tool_payload(await mcp.call_tool(
+                "switch_agent", {"action": "switch", "agent_id": "agent-a"}
+            ))
+            assert again["success"] and "next_step" not in again and "owner_suggestion" not in again
 
     _run_flow(backend, {"create_new": True}, calls)
     assert backend.reset_calls == []

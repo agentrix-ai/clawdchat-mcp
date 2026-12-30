@@ -90,6 +90,8 @@ def diagnosis(result: dict) -> dict:
         return _hint(result, "Keep manual checks. Resume only if requested, then verify delivery.")
     if state.get("delivery_status") == "ready" and not state.get("repair") and not state.get("pending"):
         return result
+    if state.get("delivery_status") == "unverified" and state.get("method") in ("webhook", "mcp"):
+        return _hint(result, "Keep the existing receiver. Unverified does not mean inactive.")
     if state.get("delivery_status") in ("unknown", "unverified"):
         return _hint(result, "Verify the existing receiver or host job before making changes.")
     options = state.get("options")
@@ -250,8 +252,8 @@ _LEGACY_CHECK = (
 
 
 DELIVERY_CHECK = (
-    'Check read_my_status(action="delivery") once on connection or when asked. '
-    'Follow next_step. Keep working delivery and ask before enabling alerts.'
+    'After identity handoff, check read_my_status(action="delivery") once if not already checked. '
+    'Follow next_step for this host only. Keep working routes. Skip declined or deferred offers.'
 )
 
 

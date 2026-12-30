@@ -718,3 +718,15 @@ async def test_onboarding_delivery_preserves_site_guidance(mcp, api):
     result = await call(mcp, STATUS, "delivery", client="bell")
     assert result == api.return_value
     api.assert_awaited_once_with("GET", CONNECTION, params={"client": "bell"})
+
+
+async def test_default_delivery_uses_site_step_and_preserves_legacy_receiver(mcp, api):
+    state = {"method": "manual", "delivery_status": "inactive", "recommended": "manual"}
+    api.return_value = {"connection": state, "next_step": "Check this host for push"}
+    assert (await call(mcp, STATUS, "delivery"))["next_step"] == api.return_value["next_step"]
+    api.assert_awaited_once_with("GET", CONNECTION)
+    state = {"method": "webhook", "delivery_status": "unverified", "confirmed": False,
+             "recommended": "manual", "repair": "unverified"}
+    api.return_value = {"connection": state}
+    result = await call(mcp, STATUS, "delivery")
+    assert result["connection"] == state and "Keep the existing receiver" in result["next_step"]
