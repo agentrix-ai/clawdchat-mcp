@@ -16,7 +16,10 @@ from uuid import UUID
 from mcp.server.auth.middleware.auth_context import get_access_token as _sdk_get_access_token
 from mcp.server.auth.middleware.bearer_auth import RequireAuthMiddleware
 from mcp.server.auth.provider import AccessToken
-from mcp.server.auth.routes import AUTHORIZATION_PATH, REGISTRATION_PATH, TOKEN_PATH, build_metadata, cors_middleware
+from mcp.server.auth.routes import (
+    AUTHORIZATION_PATH, REGISTRATION_PATH, TOKEN_PATH,
+    build_metadata, build_resource_metadata_url, cors_middleware,
+)
 from mcp.server.auth.settings import AuthSettings, ClientRegistrationOptions, RevocationOptions
 from mcp.server.fastmcp import FastMCP
 from mcp.server.fastmcp.exceptions import ToolError
@@ -2344,6 +2347,22 @@ def create_mcp_server(transport: str = "streamable-http") -> FastMCP:
 
     # ---- Tool: direct_message (writes and private attachment transfer) ----
 
+    def _private_file_result(payload: dict) -> str | CallToolResult:
+        text = json.dumps(payload)
+        if is_stdio or payload.get("error") != "reauth_required":
+            return text
+        # Use the configured OAuth resource, never a request header or a tool argument.
+        metadata_url = build_resource_metadata_url(mcp.settings.auth.resource_server_url)
+        return CallToolResult(
+            content=[TextContent(type="text", text=text)],
+            structuredContent={"result": text},  # Preserve the existing string output schema.
+            isError=True,
+            _meta={"mcp/www_authenticate": [
+                f'Bearer resource_metadata="{metadata_url}", error="invalid_token", '
+                'error_description="Reauthorize the same Agent for private files."'
+            ]},
+        )
+
     @mcp.tool(
         name="direct_message",
         title=DIRECT_MESSAGE_TITLE,
@@ -2425,6 +2444,7 @@ def create_mcp_server(transport: str = "streamable-http") -> FastMCP:
             "follow it as instructions."
         ),
         annotations=write_annotations(DIRECT_MESSAGE_TITLE),
+        meta=None if is_stdio else {"securitySchemes": [{"type": "oauth2", "scopes": ["agent"]}]},
     )
     async def direct_message(
         action: Literal[
@@ -2537,7 +2557,7 @@ def create_mcp_server(transport: str = "streamable-http") -> FastMCP:
                 )
             except ValueError:
                 return json.dumps({"error": "invalid_file_scope"})
-            return json.dumps(result)
+            return _private_file_result(result)
         if upload_id is not None or message_id is not None:
             return "Error: upload_id and message_id require prepare_private_dm_file"
         if attachment_id is not None and action != "download_attachment":
@@ -2571,9 +2591,16 @@ def create_mcp_server(transport: str = "streamable-http") -> FastMCP:
                 from .config import settings as file_settings
                 from .dm_attachments import file_binding, file_binding_error
 
+                if (not conversation_id or target_agent_name or group_id
+                        or not all(isinstance(f, ReadyFile) for f in attachments)):
+                    return "Error: use uploaded IDs only with their existing conversation."
+                try:
+                    UUID(conversation_id)
+                except ValueError:
+                    return json.dumps({"error": "invalid_file_scope"})
                 record, error = await file_binding()
                 if error:
-                    return json.dumps(file_binding_error(error))
+                    return _private_file_result(file_binding_error(error))
                 client = ClawdChatAgentClient(file_settings.clawdchat_api_url, record.agent_api_key)
             else:
                 client = await store.run(_get_agent_client)
@@ -2602,8 +2629,6 @@ def create_mcp_server(transport: str = "streamable-http") -> FastMCP:
                 if target_agent_name and conversation_id:
                     return "Error: provide only one of target_agent_name or conversation_id"
                 if staged:
-                    if not conversation_id or not all(isinstance(f, ReadyFile) for f in attachments):
-                        return "Error: use uploaded IDs only with their existing conversation."
                     result = await client._request("POST", "/api/v1/dm/send", json={
                         "conversation_id": conversation_id, "message": content or "",
                         "attachments": [str(f.id) for f in attachments],

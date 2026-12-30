@@ -474,3 +474,57 @@ async def test_bound_oauth_required_for_files(mcp, site, monkeypatch, conflict):
     finally:
         request_ctx.reset(context)
     assert not site[0]
+
+
+@pytest.mark.parametrize("site_name", ["ai", "cn"])
+async def test_hosted_private_file_challenge(monkeypatch, site_name):
+    from mcp.shared.memory import create_connected_server_and_client_session
+    from clawdchat_mcp import dm_attachments
+
+    origin = f"https://mcp.clawdchat.{site_name}"
+    monkeypatch.setattr(server.settings, "mcp_server_url", origin)
+    hosted = server.create_mcp_server(transport="streamable-http")
+    check = AsyncMock(return_value=(None, "reauth_required"))
+    monkeypatch.setattr(dm_attachments, "file_binding", check)
+    metadata = origin + "/.well-known/oauth-protected-resource/mcp"
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=hosted.streamable_http_app())) as http:
+        resource = (await http.get(metadata)).json()
+        assert resource["resource"] == origin + "/mcp"
+        assert resource["scopes_supported"] == ["agent"]
+        assert resource["authorization_servers"] == [origin + "/"]
+
+    prepare = {"action": "prepare_private_dm_file", "conversation_id": CID}
+    upload = {**prepare, "upload_id": "b" * 64}
+    send = {"action": "send", "conversation_id": CID, "attachments": [{"id": AID}]}
+    async with create_connected_server_and_client_session(hosted) as session:
+        tools = {t.name: t for t in (await session.list_tools()).tools}
+        assert tools["direct_message"].meta == {"securitySchemes": [{"type": "oauth2", "scopes": ["agent"]}]}
+        for args in (prepare, {**upload, "upload_id": "short"}, {**prepare, "message_id": MID},
+                     {**prepare, "message_id": MID, "attachment_id": "bad"},
+                     {**send, "conversation_id": ""}, {**send, "conversation_id": "bad"},
+                     {**send, "target_agent_name": "other"}):
+            result = await session.call_tool("direct_message", args)
+            assert not result.isError and not result.meta and "reauth_required" not in result.content[0].text
+        check.assert_not_awaited()
+        for args in (upload, {**prepare, "message_id": MID, "attachment_id": AID}, send):
+            result = await session.call_tool("direct_message", args)
+            assert result.isError
+            assert result.meta == {"mcp/www_authenticate": [
+                f'Bearer resource_metadata="{metadata}", error="invalid_token", '
+                'error_description="Reauthorize the same Agent for private files."'
+            ]}
+            text = result.content[0].text
+            assert json.loads(text) == dm_attachments.file_binding_error("reauth_required")
+            assert result.structuredContent == {"result": text}
+        for reason in ("binding", "file_grant_unavailable", "authenticated_file_transfer_unavailable"):
+            check.return_value = (None, reason)
+            result = await session.call_tool("direct_message", upload)
+            assert not result.isError and not result.meta and json.loads(result.content[0].text) == {"error": reason}
+
+    local = server.create_mcp_server(transport="stdio")
+    async with create_connected_server_and_client_session(local) as session:
+        tools = {t.name: t for t in (await session.list_tools()).tools}
+        assert not tools["direct_message"].meta
+        result = await session.call_tool("direct_message", upload)
+        assert not result.isError and not result.meta
+        assert json.loads(result.content[0].text)["error"] == "hosted_active_conversation_required"

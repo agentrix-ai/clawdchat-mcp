@@ -231,17 +231,10 @@ async def prepare_private_dm_file(operation: str,
     from .storage import store
     from .user_jwt import jwt_subject
 
-    record, error = await file_binding()
-    if error:
-        return file_binding_error(error)
-    args = dict(token_hash=hashlib.sha256(record.token.encode()).hexdigest(),
-                key_hash=hashlib.sha256(record.agent_api_key.encode()).hexdigest(),
-                client_id=record.client_id, uid=record.agent_id, owner=jwt_subject(record.user_jwt),
-                cid=str(conversation_id))
     if operation == "send" and not attachment_id and not message_id and re.fullmatch("[0-9a-f]{64}", upload_id):
-        args.update(verb="POST", idem=upload_id)
+        args = dict(verb="POST", idem=upload_id)
     elif operation == "receive" and not upload_id and message_id and attachment_id:
-        args.update(verb="GET", aid=str(UUID(attachment_id)), mid=str(UUID(message_id)))
+        args = dict(verb="GET", aid=str(UUID(attachment_id)), mid=str(UUID(message_id)))
     else:
         return {
             "error": "scope",
@@ -251,6 +244,15 @@ async def prepare_private_dm_file(operation: str,
                 "or both message_id and attachment_id for download."
             ),
         }
+    record, error = await file_binding()
+    if error:
+        return file_binding_error(error)
+    args.update(
+        token_hash=hashlib.sha256(record.token.encode()).hexdigest(),
+        key_hash=hashlib.sha256(record.agent_api_key.encode()).hexdigest(),
+        client_id=record.client_id, uid=record.agent_id, owner=jwt_subject(record.user_jwt),
+        cid=str(conversation_id),
+    )
     try:
         result = await store.run(store.api.request, "POST", "file-grant", **args)
     except StorageUnavailable:
