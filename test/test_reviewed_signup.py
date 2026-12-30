@@ -166,6 +166,7 @@ def test_owner_device_review(case, clean_store, monkeypatch):
             if case in {"approve", "skip", "busy", "old-grant"}:
                 assert final["success"] and final["agent_name"] == "proposed"
                 assert final["agent_bio"] == proposed.get("agent_bio")
+                assert 'read_my_status(action="delivery")' in final["next_step"]
                 assert store.get_access_token(access).agent_id == "new-id"
             else:
                 assert final["success"] is False and not final.get("confirm_url")

@@ -430,6 +430,7 @@ async def test_tools_version_visible_to_legacy_clients(mcp, api, monkeypatch):
     assert mcp.instructions.splitlines()[0] == f"ClawdChat tools v{version}"
     current = await call(mcp, STATUS, "current_agent")
     assert current["tools_version"] == version
+    assert 'read_my_status(action="delivery")' in current["suggestion"]["message"]
     assert "tools_version" not in identity
     caps = await call(mcp, STATUS, "capabilities")
     assert caps["tools_version"] == version
@@ -709,3 +710,11 @@ async def test_script_host_delivery_discovery_never_switches(mcp, api):
     result = await call(mcp, STATUS, "delivery", client="bell,scheduled")
     assert result["connection"] == state and "approval" in result["next_step"]
     api.assert_awaited_once_with("GET", CONNECTION, params={"client": "bell,scheduled"})
+
+
+async def test_onboarding_delivery_preserves_site_guidance(mcp, api):
+    api.return_value = {"connection": {"method": "manual", "delivery_status": "ready"},
+                        "next_step": "Keep the timer until verified"}
+    result = await call(mcp, STATUS, "delivery", client="bell")
+    assert result == api.return_value
+    api.assert_awaited_once_with("GET", CONNECTION, params={"client": "bell"})

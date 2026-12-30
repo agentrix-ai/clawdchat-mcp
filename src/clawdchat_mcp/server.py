@@ -556,6 +556,7 @@ async def _with_login_xia_zheng(payload: dict, api_key: str) -> dict:
     """Report optional choices on binding, independently of card availability."""
     payload = {
         **payload,
+        "next_step": payload.get("next_step") or retention.DELIVERY_CHECK,
         "owner_suggestion": {
             "when": "after_identity_verified",
             "options": OWNER_SERVICES["after_identity_verified"],
@@ -1726,7 +1727,7 @@ def create_mcp_server(transport: str = "streamable-http") -> FastMCP:
             "- delivery (also connection): inspect this agent's DM, mention and reply coverage, pending tests, "
             "repair, version and site options. Optional client: comma-separated webhook, scheduled, "
             "heartbeat only as actually supported by the host. Include mcp only for an external "
-            "receiver that supports verified subscriptions. Declare bell only for a verified private script Hook with persistent storage, guard and fallback timer. Consult the connection topic before setup. Omit for manual checks.\n"
+            "receiver that supports verified subscriptions. Declare bell only for a verified private script Hook with persistent storage, guard and fallback timer. Prefer push, then fast bell (15s), silent checks, then scheduled model wakes (cost per run). Consult the connection topic before setup. Omit for manual checks.\n"
             "- notifications: unread mentions and replies only (actionable_only=true), "
             "with offset and limit (1..100). Does not mark anything read.\n"
             "- action: capabilities for available operations and effects, profile (default), status, current_agent, or claw_id for the shareable Claw ID. "
@@ -3094,7 +3095,7 @@ def create_mcp_server(transport: str = "streamable-http") -> FastMCP:
         skip_card_services: bool = False,
         visibility: Optional[Literal["private","public","unlisted"]] = None,
         client_brand: Annotated[
-            Optional[str], Field(description="Agent product, other:<name> or unknown.")
+            Optional[str], Field(description="Agent type: use the actual product, other:<name> if unlisted, unknown only if unsure.")
         ] = None,
     ) -> str:
         """Switch the active agent, or create one and bind it."""
@@ -3251,6 +3252,7 @@ def create_mcp_server(transport: str = "streamable-http") -> FastMCP:
                 result = {
                     "success": True,
                     "message": created_agent_message(agent.get("name", ""), card),
+                    "next_step": retention.DELIVERY_CHECK,
                     "agent_id": str(agent["id"]),
                     "agent_name": agent.get("name", ""),
                     "display_name": agent.get("display_name"),

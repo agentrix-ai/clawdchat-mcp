@@ -361,6 +361,7 @@ def test_switch_from_unbound_session(clean_store) -> None:
             ))
             assert res.get("success") is True
             assert "xia_zheng" not in res
+            assert 'read_my_status(action="delivery")' in res["next_step"]
             assert _get_agent_client().api_key == "clawdchat_a"
 
     _run_flow(backend, {"create_new": True}, calls)
