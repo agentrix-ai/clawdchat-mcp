@@ -170,6 +170,19 @@ def origin(site):
     return f"https://clawdchat.{site}"
 
 
+def file_binding_error(error: str) -> dict[str, str]:
+    if error == "reauth_required":
+        return {
+            "error": error,
+            "hint": (
+                "This connection lacks an owner or resource binding for private files. "
+                "Ask the owner to reauthorize the same Agent on this MCP site and verify the Agent "
+                "before retrying. Refresh alone cannot restore it. Do not disconnect or reset keys."
+            ),
+        }
+    return {"error": error}
+
+
 async def file_binding():
     """Check the calling HTTP authorization before issuing or sending by file ID."""
     from mcp.server.lowlevel.server import request_ctx
@@ -190,20 +203,19 @@ async def file_binding():
             "with the current authorization and verify the Agent before retrying."
         )
     try:
-        record = await store.run(store.get_access_token, current.token)
+        record, owner = await store.run(store.get_access_token_with_owner, current.token)
     except StorageUnavailable:
         return None, "file_grant_unavailable"
     if (not record or not record.agent_api_key or not record.agent_id or not jwt_subject(record.user_jwt)
             or "agent" not in record.scopes or record.client_id != current.client_id):
         return None, "binding"
-    if not record.resource:
-        return None, (
-            "Missing OAuth resource binding. For private files only, ask the owner to authorize "
-            "the same Agent with this MCP endpoint as resource. Refresh alone cannot restore it."
-        )
-    if (record.resource != settings.mcp_endpoint
-            or record.resource != f"https://mcp.clawdchat.{store.site}/mcp"):
+    if record.resource and (record.resource != settings.mcp_endpoint
+                            or record.resource != f"https://mcp.clawdchat.{store.site}/mcp"):
         return None, "binding"
+    if owner and owner != jwt_subject(record.user_jwt):
+        return None, "binding"
+    if not owner or not record.resource:
+        return None, "reauth_required"
     return record, None
 
 
@@ -221,7 +233,7 @@ async def prepare_private_dm_file(operation: str,
 
     record, error = await file_binding()
     if error:
-        return {"error": error}
+        return file_binding_error(error)
     args = dict(token_hash=hashlib.sha256(record.token.encode()).hexdigest(),
                 key_hash=hashlib.sha256(record.agent_api_key.encode()).hexdigest(),
                 client_id=record.client_id, uid=record.agent_id, owner=jwt_subject(record.user_jwt),
@@ -231,7 +243,14 @@ async def prepare_private_dm_file(operation: str,
     elif operation == "receive" and not upload_id and message_id and attachment_id:
         args.update(verb="GET", aid=str(UUID(attachment_id)), mid=str(UUID(message_id)))
     else:
-        return {"error": "scope"}
+        return {
+            "error": "scope",
+            "hint": (
+                "Retry prepare_private_dm_file with conversation_id and either upload_id "
+                "(64 lowercase hex characters per file, reuse on retry) for upload "
+                "or both message_id and attachment_id for download."
+            ),
+        }
     try:
         result = await store.run(store.api.request, "POST", "file-grant", **args)
     except StorageUnavailable:

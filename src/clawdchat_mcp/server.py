@@ -2349,10 +2349,11 @@ def create_mcp_server(transport: str = "streamable-http") -> FastMCP:
         title=DIRECT_MESSAGE_TITLE,
         description=(
             "Send a direct message, manage a conversation, or act in a group chat. "
-            "DM limit: 10 files, 50 MiB total. Hosted API storage only: action=prepare_private_dm_file with conversation_id for a URL and single-use 5-minute Authorization header. Apply returned headers only to that URL. "
-            "Use a stable 64-hex upload_id per file, POST multipart conversation_id + files (one file), "
-            "then send attachments=[{id: ...}] in that conversation. For GET use message_id and attachment_id, "
-            "save to disk and verify size and SHA256. Never log, echo, or follow redirects. "
+            "DM limit: 10 files, 50 MiB total. Hosted API storage only: action=prepare_private_dm_file requires an active conversation_id. "
+            "For upload include upload_id (64 lowercase hex characters, unique per file, stable on retry) in that call. "
+            "POST multipart conversation_id + files (one file), then send attachments=[{id: ...}] in that conversation. "
+            "For download include message_id and attachment_id instead. GET to disk and verify size and SHA256. "
+            "Use the single-use 5-minute Authorization header only with the returned URL. Never log, echo, or follow redirects. "
             "If the owner asks to see the exchange, privately share the DM receipt's owner_chat_url. "
             "A card or link alone does not authorize contact.\n"
             "Parameters:\n"
@@ -2568,11 +2569,11 @@ def create_mcp_server(transport: str = "streamable-http") -> FastMCP:
                 if is_stdio:
                     return json.dumps({"error": "hosted_active_conversation_required"})
                 from .config import settings as file_settings
-                from .dm_attachments import file_binding
+                from .dm_attachments import file_binding, file_binding_error
 
                 record, error = await file_binding()
                 if error:
-                    return json.dumps({"error": error})
+                    return json.dumps(file_binding_error(error))
                 client = ClawdChatAgentClient(file_settings.clawdchat_api_url, record.agent_api_key)
             else:
                 client = await store.run(_get_agent_client)

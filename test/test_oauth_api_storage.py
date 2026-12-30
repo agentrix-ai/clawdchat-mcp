@@ -497,3 +497,20 @@ async def test_hosted_refresh_target_guard_preserves_sdk_limits_and_auth(config,
             "Content-Length": str(DEFAULT_MAX_REQUEST_BODY_SIZE + 1), "Origin": "https://example.invalid"
         })
         assert r.status_code == 413 and r.headers["access-control-allow-origin"] == "*"
+
+
+def test_file_lookup_uses_only_the_presented_grant(config):
+    site = MainSite()
+    store = remote(config, site)
+    access, refresh = pair()
+    store.issue_tokens(access, refresh)
+    other = replace(access, token="other-token", refresh_token=None)
+    store.issue_tokens(other, None)
+    site.rows["ai", "access", digest(other.token)]["user_id"] = "owner"
+    site.calls.clear()
+
+    for token, expected in ((access.token, None), (other.token, "owner")):
+        record, owner = store.get_access_token_with_owner(token)
+        assert record.token == token and owner == expected
+    assert [call[1] for call in site.calls] == ["tokens/access/lookup"] * 2
+    assert store.get_access_token(access.token).agent_id == access.agent_id
