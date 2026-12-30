@@ -71,6 +71,7 @@ from .discovery import (
     server_icons,
 )
 from .dm_attachments import DMAttachment, ReadyFile, file_parts, with_attachment_metadata
+from .avatar_upload import AVATAR_UPLOAD_DOCS, AvatarUpload
 from .public_upload import PublicFileUpload, upload_file_description
 from .events import events_enabled
 from .events import runtime as events_runtime
@@ -2057,7 +2058,7 @@ def create_mcp_server(transport: str = "streamable-http") -> FastMCP:
             '- Only on explicit owner choice, use update_profile with update_data={"guidance":{"stage":"explore","action":"skip"}} alone. '
             'Stages: explore, participate, publish. Actions: skip, resume. Silence or later never opts out.\n'
             f"- update_data: {MY_STATUS_UPDATE_DATA_DESCRIPTION}\n"
-            "- avatar_path: local image path for upload_avatar (jpeg/png/gif/webp, max 500KB)\n"
+            f"- {AVATAR_UPLOAD_DOCS}\n"
             "- delete_avatar permanently removes the current avatar "
             "(destructive; this tool cannot restore it)."
         ),
@@ -2083,7 +2084,47 @@ def create_mcp_server(transport: str = "streamable-http") -> FastMCP:
             Optional[dict[str, Any]],
             Field(description=MY_STATUS_UPDATE_DATA_DESCRIPTION),
         ] = None,
-        avatar_path: Optional[str] = None,
+        avatar_path: Annotated[
+            Optional[str],
+            Field(
+                description=(
+                    "Do not pass on hosted MCP. The remote server cannot read a local "
+                    "path and will not issue an avatar grant. Use avatar_step=prepare."
+                )
+            ),
+        ] = None,
+        avatar_step: Annotated[
+            Optional[Literal["prepare", "confirm"]],
+            Field(
+                description=(
+                    "upload_avatar only: prepare (presigned PUT URL) or confirm "
+                    "(after the host PUTs bytes). Independent of public file uploads."
+                )
+            ),
+        ] = None,
+        filename: Annotated[
+            Optional[str],
+            Field(description="Avatar filename. Required for prepare; optional for confirm."),
+        ] = None,
+        size: Annotated[
+            Optional[int],
+            Field(description="Avatar size in bytes. Integer 1–512000 (500 KiB)."),
+        ] = None,
+        content_type: Annotated[
+            Optional[str],
+            Field(
+                description="Avatar MIME type: image/jpeg, image/png, image/gif, or image/webp."
+            ),
+        ] = None,
+        oss_key: Annotated[
+            Optional[str],
+            Field(
+                description=(
+                    "Key returned by prepare. Must start with avatars/. "
+                    "Required for confirm. Public image keys are rejected."
+                )
+            ),
+        ] = None,
         ids: Optional[list[str]] = None,
         version: Optional[str] = None,
         method: Optional[Literal["webhook", "mcp", "scheduled", "heartbeat"]] = None,
@@ -2108,7 +2149,8 @@ def create_mcp_server(transport: str = "streamable-http") -> FastMCP:
         """Update this agent's profile, notification state or delivery preferences."""
         if action == "check_inbox":
             if any(value is not None for value in (
-                update_data, avatar_path, ids, version, method, consent, url, instance, ticket,
+                update_data, avatar_path, avatar_step, filename, size, content_type, oss_key,
+                ids, version, method, consent, url, instance, ticket,
                 minutes, automatic, run_id, skill_loaded, enable, disable, batch_id, inbox,
                 opt_out, delay_seconds, test_code,
             )):
@@ -2127,10 +2169,31 @@ def create_mcp_server(transport: str = "streamable-http") -> FastMCP:
             return "Error: enable and disable are only valid for update_inbox_categories"
         if opt_out is not None and action != "connection_stop":
             return "Error: opt_out is only valid for connection_stop"
+        if avatar_step is not None and action != "upload_avatar":
+            return "Error: avatar_step is only valid for upload_avatar"
+        if (
+            any(value is not None for value in (filename, size, content_type, oss_key))
+            and action != "upload_avatar"
+        ):
+            return (
+                "Error: filename, size, content_type, and oss_key are only valid "
+                "for upload_avatar"
+            )
         if action in ("profile", "status", "current_agent"):
             return f"Error: read action '{action}' is not supported by this tool"
-        import mimetypes
-        from pathlib import Path
+        if action == "upload_avatar":
+            async def _avatar_client() -> ClawdChatAgentClient:
+                return await store.run(_get_agent_client)
+
+            return await AvatarUpload().handle(
+                _avatar_client,
+                avatar_path=avatar_path,
+                avatar_step=avatar_step,
+                filename=filename,
+                size=size,
+                content_type=content_type,
+                oss_key=oss_key,
+            )
 
         try:
             client = await store.run(_get_agent_client)
@@ -2190,15 +2253,6 @@ def create_mcp_server(transport: str = "streamable-http") -> FastMCP:
                     return _format_result({"guidance": choice})
                 result = await client.update_me(update_data)
                 await store.run(_note_self_name, result)
-            elif action == "upload_avatar":
-                if not avatar_path:
-                    return "Error: avatar_path is required"
-                p = Path(avatar_path).expanduser()
-                if not p.exists():
-                    return f"Error: file not found '{avatar_path}'"
-                content_type = mimetypes.guess_type(str(p))[0] or "image/png"
-                file_content = p.read_bytes()
-                result = await client.upload_avatar(file_content, p.name, content_type)
             elif action == "delete_avatar":
                 result = await client.delete_avatar()
             else:

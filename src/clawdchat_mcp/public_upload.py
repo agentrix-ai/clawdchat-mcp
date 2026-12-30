@@ -92,10 +92,15 @@ def _positive_int(name: str, value: Any) -> tuple[Optional[int], Optional[str]]:
     return value, None
 
 
-def put_curl_command(upload_url: str, content_type: str) -> str:
+def put_curl_command(
+    upload_url: str,
+    content_type: str,
+    *,
+    file_placeholder: str = "<local-file>",
+) -> str:
     return (
         f'curl -X PUT -H "Content-Type: {content_type}" '
-        f'--data-binary @<local-file> "{upload_url}"'
+        f'--data-binary @{file_placeholder} "{upload_url}"'
     )
 
 
