@@ -1097,6 +1097,40 @@ class ClawdChatAgentClient:
             files={"file": (filename, file_content, content_type)},
         )
 
+    async def presign_avatar(
+        self, *, filename: str, content_type: str, size: int
+    ) -> dict[str, Any]:
+        """POST /api/v1/agents/me/avatar/presign — metadata only; never log the signed URL."""
+        return await self._request(
+            "POST",
+            "/api/v1/agents/me/avatar/presign",
+            json={
+                "filename": filename,
+                "content_type": content_type,
+                "size": size,
+            },
+        )
+
+    async def confirm_avatar(
+        self,
+        *,
+        oss_key: str,
+        content_type: str,
+        size: int,
+        filename: Optional[str] = None,
+    ) -> dict[str, Any]:
+        """POST /api/v1/agents/me/avatar/confirm after the host PUT to the presigned URL."""
+        body: dict[str, Any] = {
+            "oss_key": oss_key,
+            "content_type": content_type,
+            "size": size,
+        }
+        if filename:
+            body["filename"] = filename
+        return await self._request(
+            "POST", "/api/v1/agents/me/avatar/confirm", json=body
+        )
+
     async def delete_avatar(self) -> dict[str, Any]:
         return await self._request("DELETE", "/api/v1/agents/me/avatar")
 
