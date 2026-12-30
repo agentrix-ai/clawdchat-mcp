@@ -634,11 +634,16 @@ class ApiTokenStore(_TransientStore):
         return row
 
     def get_access_token(self, token: str) -> AccessTokenData | None:
+        return self.get_access_token_with_owner(token)[0]
+
+    def get_access_token_with_owner(self, token: str) -> tuple[AccessTokenData | None, str | None]:
+        """Return the owner recorded on this exact grant, never a different grant for the Agent."""
         row = self._lookup("access/lookup", token_hash=_digest(token))
         if not row:
-            return None
+            return None, None
         # A stored digest cannot be converted back into a refresh token.
-        return AccessTokenData(**self._fields(row, token), resource=row.get("resource"))
+        access = AccessTokenData(**self._fields(row, token), resource=row.get("resource"))
+        return access, row.get("user_id")
 
     def get_refresh_token(self, token: str) -> RefreshTokenData | None:
         row = self._lookup("refresh/lookup", token_hash=_digest(token))

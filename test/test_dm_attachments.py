@@ -76,6 +76,25 @@ async def test_catalog_guides_private_uploads(mcp):
     assert {"attachments", "attachment_id"} <= private.inputSchema["properties"].keys()
 
 
+@pytest.mark.parametrize(
+    "fields",
+    [{}, {"upload_id": "A" * 64}, {"message_id": MID}, {"upload_id": "a" * 64, "attachment_id": AID}],
+)
+async def test_prepare_reports_required_file_parameters(mcp, monkeypatch, fields):
+    from types import SimpleNamespace
+
+    from clawdchat_mcp import dm_attachments
+
+    record = SimpleNamespace(
+        token="test", agent_api_key="test", client_id="client", agent_id="agent", user_jwt="test"
+    )
+    monkeypatch.setattr(dm_attachments, "file_binding", AsyncMock(return_value=(record, None)))
+    result = await call(mcp, "prepare_private_dm_file", conversation_id=CID, **fields)
+    assert result["error"] == "scope"
+    assert set(result) == {"error", "hint"}
+    assert all(s in result["hint"] for s in ("upload_id", "64 lowercase hex", "message_id", "attachment_id"))
+
+
 @pytest.mark.parametrize("by_name", [True, False])
 @pytest.mark.parametrize("message", [None, "", "with caption"])
 async def test_private_multipart(mcp, site, by_name, message):
@@ -406,7 +425,9 @@ async def test_staged_ids_hosted_only(site):
     assert not site[0]
 
 
-@pytest.mark.parametrize("conflict", ["header", "client", "scope", "missing", "site", "revoked"])
+@pytest.mark.parametrize(
+    "conflict", ["header", "client", "scope", "missing", "site", "revoked", "unbound", "wrong_owner", "ok"]
+)
 async def test_bound_oauth_required_for_files(mcp, site, monkeypatch, conflict):
     from types import SimpleNamespace
 
@@ -427,24 +448,29 @@ async def test_bound_oauth_required_for_files(mcp, site, monkeypatch, conflict):
     )
     store = object.__new__(storage.ApiTokenStore)
     store.site = "ai"
-    store.run = AsyncMock(return_value=None if conflict == "revoked" else record)
+    owner = {"unbound": None, "wrong_owner": "other"}.get(conflict, "synthetic-owner")
+    store.run = AsyncMock(return_value=(None, None) if conflict == "revoked" else (record, owner))
     monkeypatch.setattr(storage, "store", store)
     header = "Bearer other" if conflict == "header" else "Bearer fixture"
     context = request_ctx.set(SimpleNamespace(request=SimpleNamespace(headers={"authorization": header})))
     try:
-        from clawdchat_mcp.dm_attachments import file_binding
+        from clawdchat_mcp.dm_attachments import file_binding, file_binding_error
 
         grant, error = await file_binding()
-        assert grant is None
+        assert grant is (record if conflict == "ok" else None)
         if conflict == "header":
             assert "new MCP session" in error and "verify the Agent" in error
             store.run.assert_not_awaited()
         else:
-            if conflict == "missing":
-                assert "same Agent" in error and "Refresh alone cannot restore" in error
+            if conflict in ("missing", "unbound"):
+                assert error == "reauth_required"
+                hint = file_binding_error(error)["hint"]
+                assert "same Agent" in hint and "Refresh alone cannot restore" in hint
+            elif conflict == "ok":
+                assert error is None
             else:
                 assert error == "binding"
-            store.run.assert_awaited_once_with(store.get_access_token, token.token)
+            store.run.assert_awaited_once_with(store.get_access_token_with_owner, token.token)
     finally:
         request_ctx.reset(context)
     assert not site[0]
