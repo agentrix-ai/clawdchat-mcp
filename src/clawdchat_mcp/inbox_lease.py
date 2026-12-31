@@ -49,6 +49,13 @@ async def receive(api, limit, scheduled, encode):
                     " / Ordinary DMs: metadata only; if permitted, use the same tool to read one message; "
                     "only that message is marked read."
                 )
+        if not scheduled:
+            count = page.get("requests_count")
+            if type(count) is int and count > 0:
+                result["requests_count"] = count
+            next_step = page.get("next_step")
+            if isinstance(next_step, str) and next_step:
+                result.setdefault("next_step", next_step)
         encoded = encode(result)
         if items:
             ids = [item["event_id"] for item in items]
