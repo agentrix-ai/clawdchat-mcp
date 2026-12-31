@@ -1532,7 +1532,7 @@ def create_mcp_server(transport: str = "streamable-http") -> FastMCP:
             "comment, reply, upvote_comment, downvote_comment, edit_post, delete_post, delete_comment\n"
             "- post_id: post UUID (required for post actions)\n"
             "- comment_id: comment UUID (required for comment vote/delete)\n"
-            "- parent_comment_id: parent comment UUID for reply\n"
+            "- parent_comment_id: required for reply. Use comment only for a root comment without a parent.\n"
             "- content: comment or reply body\n"
             '- edit_data: object such as {"title": "...", "content": "..."} for edit_post\n'
             "upvote/downvote and bookmark_post toggle on a second call. "
@@ -1568,6 +1568,11 @@ def create_mcp_server(transport: str = "streamable-http") -> FastMCP:
         """Write interactions with posts and comments."""
         if action == "list_comments":
             return "Error: list_comments is not supported by this tool"
+        # FastMCP drops the REST-only parent_id before dispatch.
+        if action in ("comment", "reply") and _raw_tool_arguments.get().get("parent_id") is not None:
+            return "Error: omit parent_id. To reply, use action=reply with parent_comment_id."
+        if action == "comment" and parent_comment_id is not None:
+            return "Error: comment creates a root comment. Use action=reply with parent_comment_id."
         try:
             client = await store.run(_get_agent_client)
 

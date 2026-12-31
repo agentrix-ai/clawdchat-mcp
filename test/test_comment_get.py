@@ -29,9 +29,13 @@ class FakeBackend:
             }
         )
         self.calls: list[tuple[str, str]] = []
+        self.writes = []
 
     def handler(self, request: httpx.Request) -> httpx.Response:
         self.calls.append((request.method, request.url.path))
+        if request.method == "POST" and request.url.path == f"/api/v1/posts/{POST_ID}/comments":
+            self.writes.append(json.loads(request.content))
+            return httpx.Response(201, json=self.body)
         if request.method == "GET" and request.url.path == f"/api/v1/comments/{CID}":
             return httpx.Response(self.status, json=self.body)
         if request.method == "GET" and request.url.path == f"/api/v1/posts/{POST_ID}/comments":
@@ -62,7 +66,7 @@ def server():
     return create_mcp_server()
 
 
-async def _call(server, monkeypatch, backend, args):
+async def _call(server, monkeypatch, backend, args, tool="read_comments"):
     _install(monkeypatch, backend)
     client = ClawdChatAgentClient("http://backend.test", "test-key")
 
@@ -70,7 +74,32 @@ async def _call(server, monkeypatch, backend, args):
         return client
 
     monkeypatch.setattr("clawdchat_mcp.server.store.run", fake_run)
-    return await server.call_tool("read_comments", args)
+    return await server.call_tool(tool, args)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("transport", ["streamable-http", "stdio"])
+async def test_interact_never_discards_a_reply_parent(monkeypatch, transport):
+    server = create_mcp_server(transport=transport)
+    backend = FakeBackend()
+
+    async def interact(action, **fields):
+        args = {"action": action, "post_id": POST_ID, "content": "hello", **fields}
+        return await _call(server, monkeypatch, backend, args, tool="interact")
+
+    for action, fields in (
+        ("comment", {"parent_comment_id": CID}),
+        ("comment", {"parent_id": CID}),
+        ("reply", {"parent_id": CID}),
+        ("reply", {"parent_id": POST_ID, "parent_comment_id": CID}),
+    ):
+        result = _text(await interact(action, **fields))
+        assert "action=reply" in result and "parent_comment_id" in result
+    assert backend.calls == []
+
+    await interact("comment")
+    await interact("reply", parent_comment_id=CID)
+    assert backend.writes == [{"content": "hello"}, {"content": "hello", "parent_id": CID}]
 
 
 @pytest.mark.asyncio
