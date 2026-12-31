@@ -18,6 +18,7 @@ from starlette.routing import Route
 
 from .auth_provider import LoginSiteCopy, is_cn_site, jinja_env
 from .discovery import mcp_resource_url
+from .oauth_api import StorageUnavailable
 
 
 def _accepts_html(request: Request) -> bool:
@@ -28,13 +29,39 @@ def _accepts_html(request: Request) -> bool:
     )
 
 
+class _AuthorizationProvider:
+    """Preserve storage failures across the SDK's authorization error handler."""
+
+    def __init__(self, provider: OAuthAuthorizationServerProvider[Any, Any, Any]):
+        self.provider = provider
+        self.failure: StorageUnavailable | None = None
+
+    async def get_client(self, client_id: str):
+        # The SDK may look up the client again to redirect an error. Fail closed
+        # without another storage request and discard the SDK response below.
+        if self.failure is None:
+            try:
+                return await self.provider.get_client(client_id)
+            except StorageUnavailable as exc:
+                self.failure = exc
+        return None
+
+    async def authorize(self, client, params):
+        try:
+            return await self.provider.authorize(client, params)
+        except StorageUnavailable as exc:
+            self.failure = exc
+            raise
+
+
 def make_authorize_route(provider: OAuthAuthorizationServerProvider[Any, Any, Any]) -> Route:
     # The SDK route is an ASGI body limiter around AuthorizationHandler. Wrap
     # the public handler inside the same limit so we can reuse its parsed form.
-    handler = AuthorizationHandler(provider)
-
     async def authorize(request: Request) -> Response:
-        response = await handler.handle(request)
+        scoped = _AuthorizationProvider(provider)
+        response = await AuthorizationHandler(scoped).handle(request)
+        if scoped.failure is not None:
+            raise scoped.failure
         if (
             response.status_code != 400
             or request.method not in ("GET", "POST")

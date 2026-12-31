@@ -20,6 +20,8 @@ from mcp.server.auth.handlers.register import RegistrationHandler
 from mcp.server.auth.provider import OAuthAuthorizationServerProvider
 from mcp.server.auth.settings import ClientRegistrationOptions
 
+from .oauth_api import StorageUnavailable
+
 logger = logging.getLogger(__name__)
 
 DEFAULT_REDIRECT_URI = "http://127.0.0.1/callback"
@@ -105,6 +107,8 @@ def make_dcr_handler(
             if hasattr(request, "_json"):
                 request._json = normalized
             return await inner.handle(request)
+        except StorageUnavailable:
+            raise
         except Exception as exc:
             logger.exception("Dynamic client registration failed")
             return _error(str(exc) or "Invalid client metadata")
