@@ -462,6 +462,13 @@ def test_http_tools_list_is_english_without_cross_tool_names() -> None:
     assert names == HTTP_TOOL_NAMES
     _assert_no_cjk_or_cross_tool_names(tools, expected_count=18)
 
+    assert not any("feedback" in name for name in names)
+    dm = next(tool for tool in tools if tool["name"] == "direct_message")
+    assert (
+        "For usage issues, bugs, or suggestions, DM @clawdchat-official directly. "
+        "If unreachable, visit /support on this site."
+    ) in dm["description"]
+
     switch = next(tool for tool in tools if tool["name"] == "switch_agent")
     confirm = ((switch.get("inputSchema") or {}).get("properties") or {}).get("confirm_reset") or {}
     assert confirm.get("description") == SWITCH_AGENT_CONFIRM_RESET_DESCRIPTION
