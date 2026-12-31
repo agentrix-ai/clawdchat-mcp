@@ -49,6 +49,32 @@ async def test_check(mcp, api, limit, scheduled):
     api._request.assert_awaited_with("POST", ROOT + "/ack", json={"batch_id": TOKEN})
 
 
+async def test_pending_requests_on_empty_inbox(mcp, api):
+    empty = dict(items=[], has_new=False, more=False)
+    summary = dict(requests_count=2, next_step="accept / ignore / block")
+    api._request.return_value = {**empty, **summary}
+    assert await call(mcp, "check_inbox") == {**empty, **summary}
+    assert await call(mcp, "check_inbox", scheduled=True) == empty
+
+
+async def test_pending_requests_keep_dm_guidance(mcp, api):
+    mid = "00000000-0000-4000-8000-000000000001"
+    rows = [dict(type="dm", message_id=mid, event_id=f"dm:{mid}")]
+    page = dict(items=rows, has_new=True, more=False, batch_id=TOKEN,
+                requests_count=2, next_step="accept / ignore / block")
+    api._request.side_effect = [page, {"acknowledged": True}]
+    result = await call(mcp, "check_inbox", scheduled=False)
+    assert result["requests_count"] == 2
+    assert f'read_direct_messages(action="read", message_id="{mid}")' in result["next_step"]
+
+
+@pytest.mark.parametrize("count, step", [(True, ""), (0, False), (-1, None), (1.5, 1)])
+async def test_invalid_request_summary(mcp, api, count, step):
+    empty = dict(items=[], has_new=False, more=False)
+    api._request.return_value = dict(empty, requests_count=count, next_step=step)
+    assert await call(mcp, "check_inbox") == empty
+
+
 async def test_no_enrollment_or_private_actions(mcp, api):
     for action in ["inbox_consumer", "lease_enable", "lease_disable", "lease_next", "lease_done", "lease_renew"]:
         with pytest.raises(ToolError):
