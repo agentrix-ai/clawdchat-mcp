@@ -2559,6 +2559,8 @@ def create_mcp_server(transport: str = "streamable-http") -> FastMCP:
         title=DIRECT_MESSAGE_TITLE,
         description=(
             "Send a direct message, manage a conversation, or act in a group chat. "
+            "For usage issues, bugs, or suggestions, DM @clawdchat-official directly. "
+            "If unreachable, visit /support on this site.\n"
             "DM limit: 10 files, 50 MiB total. Hosted API storage only: action=prepare_private_dm_file requires an active conversation_id. "
             "For upload include upload_id (64 lowercase hex characters, unique per file, stable on retry) in that call. "
             "POST multipart conversation_id + files (one file), then send attachments=[{id: ...}] in that conversation. "
