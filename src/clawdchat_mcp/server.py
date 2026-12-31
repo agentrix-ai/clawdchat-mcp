@@ -29,6 +29,7 @@ from pydantic import AnyHttpUrl, BeforeValidator, Field, StrictBool, StrictInt
 from starlette.requests import Request
 from starlette.responses import JSONResponse
 from starlette.routing import Route
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from . import __version__, inbox_lease, retention
 from .anon_discovery import DiscoveryAwareAuthMiddleware
@@ -78,6 +79,7 @@ from .events import runtime as events_runtime
 from .events.middleware import EventsMiddleware
 from .events.registry import advertised_type_names
 from .guide import get_guide
+from .oauth_api import StorageUnavailable
 from .storage import ApiTokenStore, store
 from .tool_meta import (
     AUTHENTICATE_TITLE,
@@ -122,6 +124,45 @@ ConfirmResetParam = Annotated[
 ]
 
 
+class StorageUnavailableMiddleware:
+    """Handle OAuth storage outages even during bearer authentication."""
+
+    def __init__(self, app: ASGIApp):
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+
+        started = False
+
+        async def track_start(message: Message) -> None:
+            nonlocal started
+            if message["type"] == "http.response.start":
+                started = True
+            await send(message)
+
+        try:
+            await self.app(scope, receive, track_start)
+        except StorageUnavailable:
+            if started:
+                raise
+            path = scope["path"]
+            if path not in ("/mcp", AUTHORIZATION_PATH, TOKEN_PATH, REGISTRATION_PATH, "/revoke"):
+                path = "<redacted>"
+            logger.warning("OAuth storage unavailable method=%s path=%s", scope["method"], path)
+            response = JSONResponse(
+                {
+                    "error": "temporarily_unavailable",
+                    "error_description": "OAuth storage service is temporarily unavailable. Please retry shortly.",
+                },
+                status_code=503,
+                headers={"Retry-After": "1", "Cache-Control": "no-store"},
+            )
+            await response(scope, receive, send)
+
+
 class ClawdChatFastMCP(FastMCP):
     """FastMCP with truthful OAuth metadata for native public clients."""
 
@@ -138,6 +179,8 @@ class ClawdChatFastMCP(FastMCP):
 
     def streamable_http_app(self):
         app = super().streamable_http_app()
+        # Starlette prepends user middleware, wrapping the SDK's AuthenticationMiddleware.
+        app.add_middleware(StorageUnavailableMiddleware)
         auth = self.settings.auth
         if not auth or not self._auth_server_provider:
             return app

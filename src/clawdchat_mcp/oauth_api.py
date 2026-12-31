@@ -1,8 +1,31 @@
 """Transport for hosted OAuth storage. Also used for deploy preflight."""
 
+import logging
 from typing import Any
 
 import httpx
+
+logger = logging.getLogger(__name__)
+
+_READ_ONLY_POSTS = {"tokens/access/lookup", "tokens/refresh/lookup", "tokens/find-binding"}
+_RETRYABLE_TRANSPORT_ERRORS = (
+    httpx.RemoteProtocolError,
+    httpx.ConnectError,
+    httpx.ReadError,
+    httpx.WriteError,
+    httpx.CloseError,
+)
+
+
+def _path_label(path: str) -> str:
+    if path.startswith("clients/"):
+        return "clients/<redacted>"
+    if path in _READ_ONLY_POSTS or path in {
+        "stats", "tokens/issue", "tokens/rotate", "tokens/access", "tokens/refresh",
+        "tokens/revoke", "tokens/update-binding", "file-grant",
+    }:
+        return path
+    return "<redacted>"
 
 
 class StorageUnavailable(RuntimeError):
@@ -34,10 +57,24 @@ class OAuthAPI:
     ) -> dict | None:
         params = {"site": self.site} if method in ("GET", "DELETE") else None
         body = None if params else {**fields, "site": self.site}
-        try:
-            response = self.client.request(method, path, params=params, json=body)
-        except httpx.HTTPError:
-            raise StorageUnavailable("OAuth storage API unreachable") from None
+        # A disconnect can happen after a write commits. Never replay a write.
+        read_only = method == "GET" or (method == "POST" and path in _READ_ONLY_POSTS)
+        max_attempts = 2 if read_only else 1
+        for attempt in range(1, max_attempts + 1):
+            try:
+                response = self.client.request(
+                    method, path, params=params, json=body,
+                    headers={"Connection": "close"} if attempt == 2 else None,
+                )
+                break
+            except httpx.HTTPError as exc:
+                retrying = attempt < max_attempts and isinstance(exc, _RETRYABLE_TRANSPORT_ERRORS)
+                logger.warning(
+                    "OAuth storage %s method=%s path=%s site=%s attempt=%d retrying=%s",
+                    type(exc).__name__, method, _path_label(path), self.site, attempt, retrying,
+                )
+                if not retrying:
+                    raise StorageUnavailable("OAuth storage API unreachable") from None
         if response.status_code == 404 and missing_ok:
             return None
         if response.status_code == 409 and path in ("tokens/rotate", "tokens/issue"):
