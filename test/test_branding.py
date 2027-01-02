@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 
 import httpx
 import pytest
@@ -32,8 +33,12 @@ def test_initialize_server_info_has_icons_and_website(transport: str) -> None:
     assert opts.icons[0].mimeType == "image/png"
 
 
-def test_bundled_logo_is_png() -> None:
-    assert logo_bytes().startswith(PNG_MAGIC)
+def test_bundled_logo_matches_site_logo_center_png() -> None:
+    data = logo_bytes()
+    assert data.startswith(PNG_MAGIC)
+    assert hashlib.sha256(data).hexdigest() == (
+        "f93bc714227398ec47fa4999f7354e0c3faa85383f0f636d8d1b3103da0690d7"
+    )
 
 
 @pytest.mark.parametrize("path", ["/logo.png", "/favicon.png", "/favicon.ico"])
@@ -82,7 +87,7 @@ def test_stdio_auth_page_uses_logo() -> None:
     assert PLACEHOLDER_PATH not in src
 
 
-def test_bundled_logo_has_transparent_corners_no_baked_frame() -> None:
+def test_bundled_logo_has_light_corners_no_baked_frame() -> None:
     import io
 
     Image = pytest.importorskip("PIL.Image")
@@ -90,9 +95,10 @@ def test_bundled_logo_has_transparent_corners_no_baked_frame() -> None:
     im = Image.open(io.BytesIO(logo_bytes())).convert("RGBA")
     assert im.size == (256, 256)
     for xy in [(0, 0), (255, 0), (0, 255), (255, 255)]:
-        assert im.getpixel(xy)[3] == 0
+        r, g, b, a = im.getpixel(xy)
+        assert min(r, g, b) >= 210 and a == 255
     assert im.getpixel((128, 128))[3] == 255
-    # the official tile's dark outer frame (x≈6-8) must be cropped away
+    # The site supplies a square tile. Only the page applies rounded corners.
     r, g, b, _ = im.getpixel((8, 128))
     assert r + g + b > 330
 
