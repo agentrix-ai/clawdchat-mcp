@@ -326,7 +326,7 @@ class ClawdChatOAuthProvider(OAuthAuthorizationServerProvider):
 
 
 class LoginSiteCopy:
-    """`.ai` is English-only (no Phone); `.cn` keeps bilingual phone/Google copy."""
+    """`.ai` is English-only (no Phone); `.cn` also offers mainland phone sign-in."""
 
     _LOCAL_TEST_HOSTS = frozenset({"testserver", "localhost", "127.0.0.1", "::1"})
     _ERRORS = {
@@ -471,7 +471,7 @@ def _login_error_response(
         return JSONResponse({"error": message}, status_code=400)
     if pending is not None and state:
         return _render_login_page(request, state, error=message)
-    return HTMLResponse(f"<h1>{message}</h1>", status_code=400)
+    return _message_page(is_cn_site(request), message, status=400)
 
 
 async def _read_login_credentials(request: Request) -> tuple[str, str]:
@@ -487,14 +487,15 @@ async def _read_login_credentials(request: Request) -> tuple[str, str]:
 
 
 async def login_page_handler(request: Request) -> Response:
-    """GET /auth/login — dual-channel login page (.ai English / .cn bilingual).
+    """GET /auth/login — dual-channel login page (.ai English / .cn Chinese).
 
-    Channel A redirects to ClawdChat account authorize (Google on .ai;
-    phone / Google on .cn). Channel B posts an Agent API Key.
+    Channel A redirects to ClawdChat account authorize (Google and email;
+    .cn also supports phone). Channel B posts an Agent API Key.
     """
     state = request.query_params.get("state", "")
     if not state or not store.get_pending_login(state):
-        return HTMLResponse("<h1>Invalid or expired login session</h1>", status_code=400)
+        cn = is_cn_site(request)
+        return _message_page(cn, "登录会话无效或已过期" if cn else "Invalid or expired login session", status=400)
 
     return _render_login_page(request, state)
 
@@ -636,8 +637,7 @@ def render_select_agent_html(
 
 def _callback_error_html(is_cn: bool, key: str, detail: str = "", status: int = 400) -> HTMLResponse:
     title = SelectAgentCopy.error(is_cn, key)
-    extra = f"<p>{detail}</p>" if detail else ""
-    return HTMLResponse(f"<h1>{title}</h1>{extra}", status_code=status)
+    return _message_page(is_cn, title, detail, status=status)
 
 
 async def clawdchat_callback_handler(request: Request) -> Response:
@@ -1093,24 +1093,28 @@ _CONFIRM_TEXT = {
 }
 
 
-def _confirm_page(is_cn: bool, inner: str) -> HTMLResponse:
-    t = _CONFIRM_TEXT[is_cn]
+def _message_page(is_cn: bool, title: str, detail: str = "", *, status: int) -> HTMLResponse:
+    extra = f"<p>{html.escape(detail)}</p>" if detail else ""
+    return _confirm_page(is_cn, f"<h1>{html.escape(title)}</h1>{extra}", status=status, title=title)
+
+
+def _confirm_page(
+    is_cn: bool, inner: str, *, status: int = 200, title: str | None = None
+) -> HTMLResponse:
+    # Only trusted, already escaped page markup is passed as inner.
+    lang = "zh-CN" if is_cn else "en"
+    brand = "虾聊 ClawdChat" if is_cn else "ClawdChat"
+    style = jinja_env.get_template("auth_style.html").render()
     return HTMLResponse(
-        '<!DOCTYPE html><html><head><meta charset="utf-8">'
+        f'<!DOCTYPE html><html lang="{lang}"><head><meta charset="utf-8">'
         '<meta name="viewport" content="width=device-width,initial-scale=1">'
         '<meta name="robots" content="noindex">'
-        f"<title>{html.escape(t['title'])}</title>"
-        "<style>body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;"
-        "background:#f0f2f5;display:flex;justify-content:center;padding-top:72px}"
-        ".c{background:#fff;max-width:440px;width:92vw;padding:32px;border-radius:12px;"
-        "border:1px solid #e5e7eb}h1{font-size:20px;color:#111827}p{color:#4b5563;font-size:14px;"
-        "line-height:1.6}.meta{color:#6b7280;font-size:13px;margin:8px 0 0}"
-        ".b{display:block;width:100%;padding:12px;border:none;border-radius:8px;"
-        "font-size:14px;font-weight:600;margin-top:12px;cursor:pointer;text-align:center;"
-        "text-decoration:none}.p{background:#6366f1;color:#fff}.g{background:#fff;color:#6b7280;"
-        "border:1px solid #e5e7eb}</style></head><body><div class=\"c\">"
-        + inner
-        + "</div></body></html>"
+        f"<title>{html.escape(title or _CONFIRM_TEXT[is_cn]['title'])}</title>{style}"
+        "<style>.meta{color:#56647a;font-size:13px}.b{margin-top:12px}</style></head>"
+        '<body><main class="auth-container"><div class="brand">'
+        f'<img src="/logo.png" alt="" width="44" height="44">{brand}</div>'
+        f'<div class="auth-card">{inner}</div></main></body></html>',
+        status_code=status,
     )
 
 
@@ -1170,7 +1174,7 @@ async def confirm_create_page_handler(request: Request) -> Response:
     return _confirm_page(
         is_cn,
         f"<h1>{html.escape(t['title'])}</h1><p>{html.escape(t['intro'])}</p>"
-        f'<a class="b p" href="{html.escape(login_url)}">{html.escape(t["login"])}</a>',
+        f'<a class="b btn btn-primary" href="{html.escape(login_url)}">{html.escape(t["login"])}</a>',
     )
 
 
@@ -1214,7 +1218,7 @@ async def confirm_create_callback_handler(request: Request) -> Response:
     meta = _confirm_meta_html(account, quota)
     full_note = f"<p>{html.escape(t['full'])}</p>" if not can_approve else ""
     approve_btn = (
-        f'<button class="b p" id="y">{html.escape(t["approve"])}</button>'
+        f'<button class="b btn btn-primary" id="y">{html.escape(t["approve"])}</button>'
         if can_approve
         else ""
     )
@@ -1236,7 +1240,7 @@ async def confirm_create_callback_handler(request: Request) -> Response:
         is_cn,
         f"<h1>{html.escape(t['ask'])}</h1>{name_html}{meta}{full_note}"
         f'<div id="a">{approve_btn}'
-        f'<button class="b g" id="n">{html.escape(t["deny"])}</button></div>'
+        f'<button class="b btn btn-secondary" id="n">{html.escape(t["deny"])}</button></div>'
         f'<p id="m"></p><div id="p" data-body="{payload}"></div>{script}',
     )
 

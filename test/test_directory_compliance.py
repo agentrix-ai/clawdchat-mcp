@@ -812,8 +812,10 @@ def test_login_page_renders_dual_channel_html() -> None:
             assert 'name="state"' in html
             assert 'method="POST"' in html
             assert 'action="/auth/login"' in html
-            assert "Continue with Google (ClawdChat Account)" in html
-            assert "Or connect directly with Agent API Key (clawdchat_...)" in html
+            assert "Sign in with ClawdChat" in html
+            assert "Google or email" in html
+            assert "Or authorize with an Agent API Key" in html
+            assert 'type="password"' in html and 'autocomplete="off"' in html
             assert "Authorize Agent" in html
             assert "Phone" not in html
             assert "手机号" not in html
@@ -832,8 +834,10 @@ def test_login_page_ai_host_is_english_without_phone() -> None:
             page = await client.get(login_url, headers={"Host": "mcp.clawdchat.ai"})
             assert page.status_code == 200
             html = page.text
-            assert "Continue with Google (ClawdChat Account)" in html
-            assert "Or connect directly with Agent API Key (clawdchat_...)" in html
+            assert "Sign in with ClawdChat" in html
+            assert "Google or email" in html
+            assert "Or authorize with an Agent API Key" in html
+            assert 'type="password"' in html and 'autocomplete="off"' in html
             assert "Authorize Agent" in html
             assert "Phone" not in html
             assert "手机号" not in html
@@ -868,7 +872,8 @@ def test_login_page_cn_host_keeps_phone_copy() -> None:
             page = await client.get(login_url, headers={"Host": "mcp.clawdchat.cn"})
             assert page.status_code == 200
             html = page.text
-            assert "使用虾聊账号登录（手机号 / Google）" in html
+            assert "使用虾聊账号登录" in html
+            assert "Google、邮箱或中国大陆手机号" in html
             assert "或使用 Agent API Key 直接授权" in html
             assert "授权连接" in html
 

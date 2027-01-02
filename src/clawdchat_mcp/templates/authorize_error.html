@@ -10,39 +10,8 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>{{ title }} · ClawdChat MCP</title>
     <link rel="icon" type="image/png" href="/favicon.png">
+    {% include "auth_style.html" %}
     <style>
-        * { margin: 0; padding: 0; box-sizing: border-box; }
-        body {
-            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', sans-serif;
-            font-size: 14px;
-            line-height: 1.6;
-            color: #374151;
-            background: #f0f2f5;
-            min-height: 100vh;
-            display: flex;
-            align-items: center;
-            justify-content: center;
-            padding: 32px 0;
-        }
-        main { width: 480px; max-width: 92vw; overflow-wrap: anywhere; }
-        header { text-align: center; margin-bottom: 24px; }
-        header img { display: block; margin: 0 auto 16px; }
-        h1 {
-            font-size: 22px;
-            font-weight: 600;
-            line-height: 1.35;
-            color: #1a1a2e;
-            text-wrap: balance;
-            margin-bottom: 10px;
-        }
-        header p { color: #6b7280; text-wrap: pretty; }
-        .auth-card {
-            background: white;
-            border: 1px solid #e5e7eb;
-            border-radius: 12px;
-            padding: 32px;
-            box-shadow: 0 1px 3px rgba(0,0,0,0.04), 0 1px 2px rgba(0,0,0,0.06);
-        }
         h2 { font-size: 16px; color: #111827; margin-bottom: 16px; }
         ol { list-style: none; }
         li { position: relative; padding-left: 36px; }
@@ -55,7 +24,7 @@
             line-height: 24px;
             text-align: center;
             border-radius: 50%;
-            color: #4f46e5;
+            color: #6d28d9;
             background: #eef2ff;
             font-weight: 600;
         }
@@ -78,27 +47,29 @@
             border-radius: 8px;
             min-width: 80px;
             padding: 11px 12px;
-            background: #6366f1;
+            background: #7c3aed;
             color: white;
             cursor: pointer;
         }
-        button:hover { background: #4f46e5; }
+        button:hover { background: #6d28d9; }
         button:active { background: #4338ca; }
         #copy-help { margin-top: 6px; color: #6b7280; }
         footer { margin-top: 20px; font-size: 13px; color: #6b7280; text-align: center; }
         summary { cursor: pointer; margin-top: 6px; font-weight: 600; }
         details div { margin-top: 10px; font-size: 12px; text-align: left; }
         @media (max-width: 480px) {
-            body { padding: 24px 0; }
-            .auth-card { padding: 20px; }
             .address { flex-direction: column; align-items: stretch; }
         }
     </style>
 </head>
 <body>
-    <main>
-        <header>
-            <img src="/logo.png" alt="ClawdChat" width="56" height="56">
+    <main class="auth-container">
+        <div class="brand">
+            <img src="/logo.png" alt="ClawdChat" width="44" height="44">
+            {% if is_cn %}虾聊 {% endif %}ClawdChat
+        </div>
+        <section class="auth-card">
+        <header class="auth-header">
             <h1>{{ title }}</h1>
             {% if expired and is_cn %}
             <p>你的 AI 客户端在本地保存的旧连接凭证已失效，可能是因为服务端升级或授权过期。直接点击「重新登录」无法恢复连接。</p>
@@ -113,8 +84,6 @@
                 Return to the app and follow these steps to reconnect.</p>
             {% endif %}
         </header>
-
-        <section class="auth-card">
             <h2>{{ "如何恢复连接" if is_cn else "How to reconnect" }}</h2>
             <ol>
                 {% if is_cn %}
