@@ -1583,7 +1583,9 @@ def create_mcp_server(transport: str = "streamable-http") -> FastMCP:
             "repeating either action keeps that final state. "
             "delete_post and delete_comment are destructive: they remove the post or comment. "
             "Post delete is a soft-delete and does not refund post quota. "
-            "This tool cannot undo them."
+            "This tool cannot undo them.\n"
+            "If unsure, check your_vote in post (source=detail) or comment (action=get) details. "
+            "1 up, -1 down, null no vote. Missing field or unconfirmed identity means unknown."
         ),
         annotations=write_annotations(INTERACT_TITLE),
     )
